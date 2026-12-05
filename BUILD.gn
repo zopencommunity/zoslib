@@ -13,7 +13,7 @@ config("zoslib_config") {
   # min arch14 is required for zos-getentropy.cc to use PRNO instruction.
   cflags = [
     "-march=arch14",
-    "-mzos-target=zosv2r4",
+    "-mzos-target=zosv2r5",
     "-fno-short-enums",
     "-fzos-le-char-mode=ascii",
   ]
@@ -40,6 +40,7 @@ shared_library("zoslib") {
     "src/zos.cc",
     "src/zos-bpx.cc",
     "src/zos-char-util.cc",
+    "src/zos-at.c",
     "src/zos-getentropy.cc",
     "src/zos-io.cc",
     "src/zos-acl.c",

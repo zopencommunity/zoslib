@@ -10,11 +10,16 @@
 #define ZOS_UNISTD_H_
 
 #include "zos-macros.h"
+#include <features.h>
 
 #if defined(__cplusplus)
 extern "C" {
 #endif
 __Z_EXPORT int __pipe_ascii(int [2]);
+#if defined(__SUSV4_POSIX)
+__Z_EXPORT int __linkat_ascii(int olddirfd, const char *oldpath,
+                              int newdirfd, const char *newpath, int flags);
+#endif
 __Z_EXPORT int __close(int);
 __Z_EXPORT int __sysconf(int name);
 
@@ -26,6 +31,10 @@ __Z_EXPORT int __sysconf(int name);
 
 #undef pipe 
 #define pipe __pipe_replaced
+#if defined(__SUSV4_POSIX)
+#undef linkat
+#define linkat __linkat_replaced
+#endif
 #undef close
 #define close __close_replaced
 #undef sysconf
@@ -34,6 +43,9 @@ __Z_EXPORT int __sysconf(int name);
 #define readlink __readlink_replaced
 #include_next <unistd.h>
 #undef pipe
+#if defined(__SUSV4_POSIX)
+#undef linkat
+#endif
 #undef close
 #undef sysconf
 #undef readlink
@@ -45,6 +57,11 @@ extern "C" {
  * Same as C pipe but tags pipes as ASCII (819)
  */
 __Z_EXPORT int pipe(int [2]) __asm("__pipe_ascii");
+#if defined(__SUSV4_POSIX)
+__Z_EXPORT int linkat(int olddirfd, const char *oldpath,
+                      int newdirfd, const char *newpath, int flags)
+    __asm("__linkat_ascii");
+#endif
 __Z_EXPORT int close(int) __asm("__close");
 __Z_EXPORT int close(int) __asm("__close");
 __Z_EXPORT int sysconf(int name) __asm("__sysconf");

@@ -30,7 +30,7 @@
         [ '"<!(echo $CC)" == "xlclang"', {
           'cflags': ['-q64', '-qascii', '-qexportall', '-Wno-missing-field-initializers', '-qasmlib=//\\\'SYS1.MACLIB\\\''],
         }, {
-          'cflags': ['-fzos-le-char-mode=ascii', '-fgnu-keywords', '-fno-short-enums', '-mzos-target=zosv2r4'],
+          'cflags': ['-fzos-le-char-mode=ascii', '-fgnu-keywords', '-fno-short-enums', '-mzos-target=zosv2r5'],
         }],
       ],
       'include_dirs': ['include'],
@@ -38,6 +38,7 @@
         'src/zos.cc',
         'src/zos-bpx.cc',
         'src/zos-char-util.cc',
+        'src/zos-at.c',
         'src/zos-getentropy.cc',
         'src/zos-io.cc',
         'src/zos-acl.c',

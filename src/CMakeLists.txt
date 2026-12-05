@@ -9,6 +9,7 @@
 set(libsrc
   zos-bpx.cc
   zos-char-util.cc
+  zos-at.c
   zos-getentropy.cc
   zos-io.cc
   zos-acl.c

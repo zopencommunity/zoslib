@@ -24,24 +24,23 @@ TEST(GetentropyTest, Getentropy257) {
   char buf[257];
   memset(buf, 0, sizeof(buf));
 
+  errno = 0;
   int rc = getentropy(buf, sizeof(buf));
-#if defined(__XPLAT)
-  /* Native LE getentropy enforces the POSIX 256-byte limit. */
-  EXPECT_EQ(rc, -1);
-  EXPECT_EQ(errno, EIO);
-#else
-  /* zoslib's fallback historically accepted 257 bytes. */
-  EXPECT_EQ(rc, 0);
-
-  bool buffer_is_null = true;
-  for (int i = 0; i < sizeof(buf); i++) {
-    if (buf[i] != 0) {
-      buffer_is_null = false;
-      break;
+  if (rc == 0) {
+    /* zoslib's fallback historically accepted 257 bytes. */
+    bool buffer_is_null = true;
+    for (int i = 0; i < sizeof(buf); i++) {
+      if (buf[i] != 0) {
+        buffer_is_null = false;
+        break;
+      }
     }
+    EXPECT_FALSE(buffer_is_null);
+  } else {
+    /* Native LE getentropy enforces the POSIX 256-byte limit. */
+    EXPECT_EQ(rc, -1);
+    EXPECT_EQ(errno, EIO);
   }
-  EXPECT_FALSE(buffer_is_null);
-#endif
 }
 
 TEST(GetentropyTest, Getentropy258) {

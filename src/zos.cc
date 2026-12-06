@@ -25,6 +25,21 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+/* These are only defined by the LE headers under __XPLAT; the values are
+ * stable, and the V2R5 dispatch code needs them even without XPLAT. */
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0x00001000
+#endif
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0x00001000
+#endif
+/* zoslib published 16; LE uses 0x800.  Accept both independently of
+ * whichever value the system headers happen to define. */
+#define ZOSLIB_SOCK_NONBLOCK_LEGACY 16
+#define ZOSLIB_SOCK_NONBLOCK_LE     0x00000800
+#ifndef SOCK_NONBLOCK
+#define SOCK_NONBLOCK ZOSLIB_SOCK_NONBLOCK_LEGACY
+#endif
 #include <iconv.h>
 #include <libgen.h>
 #include <poll.h>
@@ -53,24 +68,31 @@
 #include <unordered_map>
 #include <vector>
 
+/* V2R5 dispatch objects.  These deliberately use __zoslib_* names so
+ * they are not affected by the LE #pragma map of the public names (e.g.
+ * pipe2 -> ||PIPE2) when zoslib itself is built with _XPLATFORM_SOURCE.
+ * They are always exported under ZOSLIB_ENABLE_V2R5_FEATURES, regardless
+ * of the library's own __XPLAT/__RT/__UU settings, so a consumer built
+ * with a different feature set still finds them. */
 #if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
-int (*epoll_create)(int) = 0;
-int (*epoll_create1)(int) = 0;
-int (*epoll_ctl)(int, int, int, struct epoll_event *) = 0;
-int (*epoll_wait)(int, struct epoll_event *, int, int) = 0;
-int (*epoll_pwait)(int, struct epoll_event *, int, int, const sigset_t *) = 0;
-int (*eventfd)(unsigned int initval, int flags) = 0;
-int (*inotify_init)(void) = 0;
-int (*inotify_init1)(int) = 0;
-int (*inotify_add_watch)(int, const char *, uint32_t) = 0;
-int (*inotify_rm_watch)(int, int) = 0;
-int (*accept4)(int s, struct sockaddr * addr, socklen_t * addrlen, int flags) = 0;
-int (*futimes)(int fd, const struct timeval tv[2]) = 0;
-int (*lutimes)(const char *filename, const struct timeval tv[2]) = 0;
-int (*clock_gettime)(clockid_t cld_id, struct timespec * tp) = 0;
-int (*pipe2)(int pipefd[2], int flags) = 0;
-int (*getentropy)(void *, size_t) = 0;
-int (*nanosleep)(const struct timespec*, struct timespec*) = 0;
+__Z_EXPORT int (*__zoslib_epoll_create)(int) __asm("epoll_create") = 0;
+__Z_EXPORT int (*__zoslib_epoll_create1)(int) __asm("epoll_create1") = 0;
+__Z_EXPORT int (*__zoslib_epoll_ctl)(int, int, int, struct epoll_event *) __asm("epoll_ctl") = 0;
+__Z_EXPORT int (*__zoslib_epoll_wait)(int, struct epoll_event *, int, int) __asm("epoll_wait") = 0;
+__Z_EXPORT int (*__zoslib_epoll_pwait)(int, struct epoll_event *, int, int, const sigset_t *) __asm("epoll_pwait") = 0;
+__Z_EXPORT int (*__zoslib_eventfd)(unsigned int initval, int flags) __asm("eventfd") = 0;
+__Z_EXPORT int (*__zoslib_inotify_init)(void) __asm("inotify_init") = 0;
+__Z_EXPORT int (*__zoslib_inotify_init1)(int) __asm("inotify_init1") = 0;
+__Z_EXPORT int (*__zoslib_inotify_add_watch)(int, const char *, uint32_t) __asm("inotify_add_watch") = 0;
+__Z_EXPORT int (*__zoslib_inotify_rm_watch)(int, int) __asm("inotify_rm_watch") = 0;
+__Z_EXPORT int (*__zoslib_accept4)(int s, struct sockaddr * addr, socklen_t * addrlen, int flags) __asm("accept4") = 0;
+static int (*__accept4_le)(int s, struct sockaddr * addr, socklen_t * addrlen, int flags) = 0;
+__Z_EXPORT int (*__zoslib_pipe2)(int pipefd[2], int flags) __asm("pipe2") = 0;
+__Z_EXPORT int (*__zoslib_getentropy)(void *, size_t) __asm("getentropy") = 0;
+__Z_EXPORT int (*__zoslib_futimes)(int fd, const struct timeval tv[2]) __asm("futimes") = 0;
+__Z_EXPORT int (*__zoslib_lutimes)(const char *filename, const struct timeval tv[2]) __asm("lutimes") = 0;
+__Z_EXPORT int (*__zoslib_clock_gettime)(clockid_t cld_id, struct timespec * tp) __asm("clock_gettime") = 0;
+__Z_EXPORT int (*__zoslib_nanosleep)(const struct timespec*, struct timespec*) __asm("nanosleep") = 0;
 #endif
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -1694,6 +1716,8 @@ extern "C" void __tb(void) {
   }
 }
 
+#if defined(ZOSLIB_ENABLE_V2R5_FEATURES) || \
+    !(defined(__RT) && (__EDC_TARGET >= 0x42050000))
 #if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
 int __clock_gettime(clockid_t clk_id, struct timespec *tp) {
 #else
@@ -1705,6 +1729,7 @@ int clock_gettime(clockid_t clk_id, struct timespec *tp) {
   tp->tv_nsec = (value % 4096000000UL) * 1000 / 4096;
   return 0;
 }
+#endif
 
 extern "C" char* __get_le_version(void) {
   static char leversion[1024] = "";
@@ -2828,11 +2853,12 @@ extern "C" int __accept4(int s, struct sockaddr * addr,
     return -1;
 
   if (flags & SOCK_CLOEXEC) {
-    file_flags |= FD_CLOEXEC;
+    fd_flags |= FD_CLOEXEC;
   }
 
-  if (flags & SOCK_NONBLOCK) {
-    fd_flags |= O_NONBLOCK;
+  if (flags & (ZOSLIB_SOCK_NONBLOCK_LEGACY |
+               ZOSLIB_SOCK_NONBLOCK_LE)) {
+    file_flags |= O_NONBLOCK;
   }
  
   if (fcntl(fd, F_SETFL, file_flags) < 0)
@@ -2842,6 +2868,21 @@ extern "C" int __accept4(int s, struct sockaddr * addr,
     return -1;
 
   return fd;
+}
+
+/* Public accept4 dispatch: translate the legacy zoslib SOCK_NONBLOCK bit
+ * (16) to LE's value (0x800) before calling the native function. */
+static int __accept4_dispatch(int s, struct sockaddr * addr,
+                              socklen_t * addrlen, int flags) {
+  if (flags & ZOSLIB_SOCK_NONBLOCK_LEGACY) {
+    flags &= ~ZOSLIB_SOCK_NONBLOCK_LEGACY;
+    flags |= ZOSLIB_SOCK_NONBLOCK_LE;
+  }
+
+  if (__accept4_le)
+    return __accept4_le(s, addr, addrlen, flags);
+
+  return __accept4(s, addr, addrlen, flags);
 }
 #endif
 
@@ -2894,6 +2935,9 @@ int __pipe2(int pipefd[2], int flags) {
 }
 #endif
 
+/* Provide a fallback only when the system does not declare/define them. */
+#if defined(ZOSLIB_ENABLE_V2R5_FEATURES) || \
+    !(defined(__XPLAT) && defined(__UU))
 #if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
 int __futimes(int fd, const struct timeval tv[2]) {
 #else
@@ -2955,7 +2999,10 @@ int lutimes(const char *filename, const struct timeval tv[2]) {
 
   return 0;
 }
+#endif /* ZOSLIB_ENABLE_V2R5_FEATURES || !(__XPLAT && __UU) */
 
+#if defined(ZOSLIB_ENABLE_V2R5_FEATURES) || \
+    !(defined(__RT) && (__EDC_TARGET >= 0x42050000))
 #if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
 extern "C" int __nanosleep(const struct timespec *req, struct timespec *rem) {
 #else
@@ -2986,6 +3033,7 @@ extern "C" int nanosleep(const struct timespec *req, struct timespec *rem) {
 
   return rv;
 }
+#endif
 
 #define PPA_FUNC_LENGTH 256
 #define MAP_LE_FUNC(func, offset) (func = (typeof(func))((unsigned long*)__get_libvec_base() + (offset<<1)))
@@ -3003,33 +3051,34 @@ void __zinit::populateLEFunctionPointers() {
   // cat "//'CEE.SCEELIB(CELQS003)'" | grep "'$FUNCTION_NAME'"
   if (__is_os_level_at_or_above(ZOSLVL_V2R5)) {
     char ppa_funcname[PPA_FUNC_LENGTH] = {0};
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(epoll_create, 0, "epoll_create", 0xDAF);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(epoll_create1, 0, "epoll_create1", 0xDB0);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(epoll_ctl, 0, "epoll_ctl", 0xDB1);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(epoll_wait, 0, "epoll_wait", 0xDB2);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(epoll_pwait, 0, "epoll_pwait", 0xDB3);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(eventfd, 0, "eventfd", 0xDB4);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(inotify_init, 0, "inotify_init", 0xDB8);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(inotify_init1, 0, "inotify_init1", 0xDB9);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(inotify_rm_watch, 0, "inotify_rm_watch", 0xDBC);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(inotify_add_watch, 0, "__inotify_add_watch_a", 0xDBB);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(pipe2, __pipe2, "pipe2", 0xDBD);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(accept4, __accept4, "__accept4_a", 0xDA8);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(nanosleep, __nanosleep, "nanosleep", 0xE22);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(getentropy, __getentropy, "getentropy", 0xE21);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(clock_gettime, __clock_gettime, "clock_gettime", 0xDAD);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(futimes, __futimes, "futimes", 0xDE2);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(lutimes, __lutimes, "__lutimes_a", 0xDE6);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_epoll_create, 0, "epoll_create", 0xDAF);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_epoll_create1, 0, "epoll_create1", 0xDB0);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_epoll_ctl, 0, "epoll_ctl", 0xDB1);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_epoll_wait, 0, "epoll_wait", 0xDB2);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_epoll_pwait, 0, "epoll_pwait", 0xDB3);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_eventfd, 0, "eventfd", 0xDB4);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_inotify_init, 0, "inotify_init", 0xDB8);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_inotify_init1, 0, "inotify_init1", 0xDB9);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_inotify_rm_watch, 0, "inotify_rm_watch", 0xDBC);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_inotify_add_watch, 0, "__inotify_add_watch_a", 0xDBB);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_pipe2, __pipe2, "pipe2", 0xDBD);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__accept4_le, 0, "__accept4_a", 0xDA8);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_getentropy, __getentropy, "getentropy", 0xE21);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_futimes, __futimes, "futimes", 0xDE2);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_lutimes, __lutimes, "__lutimes_a", 0xDE6);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_nanosleep, __nanosleep, "nanosleep", 0xE22);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_clock_gettime, __clock_gettime, "clock_gettime", 0xDAD);
   }
   else {
-    clock_gettime = __clock_gettime;
-    futimes = __futimes;
-    lutimes = __lutimes;
-    pipe2 = __pipe2;
-    accept4 = __accept4;
-    nanosleep = __nanosleep;
-    getentropy = __getentropy;
+    __zoslib_pipe2 = __pipe2;
+    __zoslib_getentropy = __getentropy;
+    __zoslib_futimes = __futimes;
+    __zoslib_lutimes = __lutimes;
+    __zoslib_clock_gettime = __clock_gettime;
+    __zoslib_nanosleep = __nanosleep;
   }
+
+  __zoslib_accept4 = __accept4_dispatch;
 #endif
 }
 

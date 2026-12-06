@@ -58,6 +58,33 @@ extern "builtin" void *_gdsa();
 #include "zos-tls.h"
 #include "zos-getentropy.h"
 
+#if defined(ZOSLIB_ENABLE_V2R5_FEATURES) && !defined(__XPLAT)
+/* V2R5 dispatch objects for the APIs whose zoslib headers were removed. */
+#include <signal.h>
+#include <stdint.h>
+struct epoll_event;
+#ifdef __cplusplus
+extern "C" {
+#endif
+__Z_EXPORT extern int (*epoll_create)(int);
+__Z_EXPORT extern int (*epoll_create1)(int);
+__Z_EXPORT extern int (*epoll_ctl)(int, int, int, struct epoll_event *);
+__Z_EXPORT extern int (*epoll_wait)(int, struct epoll_event *, int, int);
+__Z_EXPORT extern int (*epoll_pwait)(int, struct epoll_event *, int, int,
+                                     const sigset_t *);
+__Z_EXPORT extern int (*eventfd)(unsigned int, int);
+__Z_EXPORT extern int (*inotify_init)(void);
+__Z_EXPORT extern int (*inotify_init1)(int);
+__Z_EXPORT extern int (*inotify_add_watch)(int, const char *, uint32_t);
+__Z_EXPORT extern int (*inotify_rm_watch)(int, int);
+#ifdef _OE_SOCKETS
+__Z_EXPORT extern int (*accept4)(int, struct sockaddr *, socklen_t *, int);
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 #define IPC_CLEANUP_ENVAR_DEFAULT "__IPC_CLEANUP"
 #define RUNTIME_LIMIT_ENVAR_DEFAULT "__RUNTIMELIMIT"
 #define CCSID_GUESS_BUF_SIZE_DEFAULT "__CCSIDGUESSBUFSIZE"

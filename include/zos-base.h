@@ -77,7 +77,9 @@ __Z_EXPORT extern int (*inotify_init)(void);
 __Z_EXPORT extern int (*inotify_init1)(int);
 __Z_EXPORT extern int (*inotify_add_watch)(int, const char *, uint32_t);
 __Z_EXPORT extern int (*inotify_rm_watch)(int, int);
+#ifdef _OE_SOCKETS
 __Z_EXPORT extern int (*accept4)(int, struct sockaddr *, socklen_t *, int);
+#endif
 #ifdef __cplusplus
 }
 #endif

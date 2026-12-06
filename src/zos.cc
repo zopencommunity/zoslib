@@ -86,6 +86,7 @@ __Z_EXPORT int (*__zoslib_inotify_init1)(int) __asm("inotify_init1") = 0;
 __Z_EXPORT int (*__zoslib_inotify_add_watch)(int, const char *, uint32_t) __asm("inotify_add_watch") = 0;
 __Z_EXPORT int (*__zoslib_inotify_rm_watch)(int, int) __asm("inotify_rm_watch") = 0;
 __Z_EXPORT int (*__zoslib_accept4)(int s, struct sockaddr * addr, socklen_t * addrlen, int flags) __asm("accept4") = 0;
+static int (*__accept4_le)(int s, struct sockaddr * addr, socklen_t * addrlen, int flags) = 0;
 __Z_EXPORT int (*__zoslib_pipe2)(int pipefd[2], int flags) __asm("pipe2") = 0;
 __Z_EXPORT int (*__zoslib_getentropy)(void *, size_t) __asm("getentropy") = 0;
 __Z_EXPORT int (*__zoslib_futimes)(int fd, const struct timeval tv[2]) __asm("futimes") = 0;
@@ -2865,6 +2866,21 @@ extern "C" int __accept4(int s, struct sockaddr * addr,
 
   return fd;
 }
+
+/* Public accept4 dispatch: translate the legacy zoslib SOCK_NONBLOCK bit
+ * (16) to LE's value (0x800) before calling the native function. */
+static int __accept4_dispatch(int s, struct sockaddr * addr,
+                              socklen_t * addrlen, int flags) {
+  if (flags & ZOSLIB_SOCK_NONBLOCK_LEGACY) {
+    flags &= ~ZOSLIB_SOCK_NONBLOCK_LEGACY;
+    flags |= ZOSLIB_SOCK_NONBLOCK_LE;
+  }
+
+  if (__accept4_le)
+    return __accept4_le(s, addr, addrlen, flags);
+
+  return __accept4(s, addr, addrlen, flags);
+}
 #endif
 
 #if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
@@ -3040,7 +3056,7 @@ void __zinit::populateLEFunctionPointers() {
     MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_inotify_rm_watch, 0, "inotify_rm_watch", 0xDBC);
     MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_inotify_add_watch, 0, "__inotify_add_watch_a", 0xDBB);
     MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_pipe2, __pipe2, "pipe2", 0xDBD);
-    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_accept4, __accept4, "__accept4_a", 0xDA8);
+    MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__accept4_le, 0, "__accept4_a", 0xDA8);
     MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_getentropy, __getentropy, "getentropy", 0xE21);
     MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_futimes, __futimes, "futimes", 0xDE2);
     MAP_LE_FUNC_ELSE_ZOSLIB_FUNC(__zoslib_lutimes, __lutimes, "__lutimes_a", 0xDE6);
@@ -3049,13 +3065,14 @@ void __zinit::populateLEFunctionPointers() {
   }
   else {
     __zoslib_pipe2 = __pipe2;
-    __zoslib_accept4 = __accept4;
     __zoslib_getentropy = __getentropy;
     __zoslib_futimes = __futimes;
     __zoslib_lutimes = __lutimes;
     __zoslib_clock_gettime = __clock_gettime;
     __zoslib_nanosleep = __nanosleep;
   }
+
+  __zoslib_accept4 = __accept4_dispatch;
 #endif
 }
 

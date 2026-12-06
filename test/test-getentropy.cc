@@ -26,8 +26,26 @@ TEST(GetentropyTest, Getentropy257) {
 
   errno = 0;
   int rc = getentropy(buf, sizeof(buf));
+
+#if defined(__XPLAT)
+  /* Native LE getentropy enforces the POSIX 256-byte limit. */
+  EXPECT_EQ(rc, -1);
+  EXPECT_EQ(errno, EIO);
+#elif !defined(ZOSLIB_ENABLE_V2R5_FEATURES)
+  /* Pure zoslib fallback historically accepted 257 bytes. */
+  EXPECT_EQ(rc, 0);
+  bool buffer_is_null = true;
+  for (int i = 0; i < sizeof(buf); i++) {
+    if (buf[i] != 0) {
+      buffer_is_null = false;
+      break;
+    }
+  }
+  EXPECT_FALSE(buffer_is_null);
+#else
+  /* Runtime dispatch may select native LE (reject) or the fallback
+   * (accept), depending on the OS level. */
   if (rc == 0) {
-    /* zoslib's fallback historically accepted 257 bytes. */
     bool buffer_is_null = true;
     for (int i = 0; i < sizeof(buf); i++) {
       if (buf[i] != 0) {
@@ -37,10 +55,10 @@ TEST(GetentropyTest, Getentropy257) {
     }
     EXPECT_FALSE(buffer_is_null);
   } else {
-    /* Native LE getentropy enforces the POSIX 256-byte limit. */
     EXPECT_EQ(rc, -1);
     EXPECT_EQ(errno, EIO);
   }
+#endif
 }
 
 TEST(GetentropyTest, Getentropy258) {

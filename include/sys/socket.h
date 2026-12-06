@@ -34,8 +34,8 @@ __Z_EXPORT int socketpair(int domain, int type, int protocol, int sv[2]) __asm("
 #define SOCK_CLOEXEC 0x00001000
 #endif
 #ifndef SOCK_NONBLOCK
-/* zoslib's published value */
-#define SOCK_NONBLOCK 16
+/* LE value; __accept4_dispatch also translates the legacy zoslib value 16 */
+#define SOCK_NONBLOCK 0x00000800
 #endif
 #endif
 

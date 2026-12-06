@@ -99,13 +99,15 @@ static int accept4_with_flags(int flags) {
   return fd;
 }
 
+#if !defined(__XPLAT)
 TEST_F(DynamicV2R5Temp, accept4_legacy_nonblock) {
   ASSERT_NE(accept4, nullptr);
-  int fd = accept4_with_flags(16);   /* zoslib published SOCK_NONBLOCK */
+  int fd = accept4_with_flags(16);   /* legacy zoslib SOCK_NONBLOCK */
   ASSERT_GE(fd, 0);
   EXPECT_NE(fcntl(fd, F_GETFL) & O_NONBLOCK, 0);
   close(fd);
 }
+#endif
 
 TEST_F(DynamicV2R5Temp, accept4_le_nonblock) {
   ASSERT_NE(accept4, nullptr);

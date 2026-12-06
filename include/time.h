@@ -17,7 +17,9 @@
    now available on 2.5 and up */
 /* The system's <time.h> declares clockid_t, CLOCK_REALTIME,
  * clock_gettime() and nanosleep() for V2R5 targets when __RT is defined.
- * Provide the definitions zoslib needs whenever the system does not. */
+ * Provide the definitions zoslib needs whenever the system does not.
+ * The corresponding implementations in src/zos.cc use the same guard, so
+ * zoslib does not override the native functions when LE provides them. */
 #if !(defined(__RT) && (__EDC_TARGET >= 0x42050000))
 #ifndef __clockid_t
   #define __clockid_t    1

@@ -104,7 +104,9 @@ TEST_F(DynamicV2R5Temp, accept4_legacy_nonblock) {
   ASSERT_NE(accept4, nullptr);
   int fd = accept4_with_flags(16);   /* legacy zoslib SOCK_NONBLOCK */
   ASSERT_GE(fd, 0);
-  EXPECT_NE(fcntl(fd, F_GETFL) & O_NONBLOCK, 0);
+  int fl = fcntl(fd, F_GETFL);
+  ASSERT_GE(fl, 0);
+  EXPECT_NE(fl & O_NONBLOCK, 0);
   close(fd);
 }
 #endif
@@ -113,7 +115,9 @@ TEST_F(DynamicV2R5Temp, accept4_le_nonblock) {
   ASSERT_NE(accept4, nullptr);
   int fd = accept4_with_flags(0x00000800);   /* LE SOCK_NONBLOCK */
   ASSERT_GE(fd, 0);
-  EXPECT_NE(fcntl(fd, F_GETFL) & O_NONBLOCK, 0);
+  int fl = fcntl(fd, F_GETFL);
+  ASSERT_GE(fl, 0);
+  EXPECT_NE(fl & O_NONBLOCK, 0);
   close(fd);
 }
 
@@ -121,7 +125,9 @@ TEST_F(DynamicV2R5Temp, accept4_cloexec) {
   ASSERT_NE(accept4, nullptr);
   int fd = accept4_with_flags(SOCK_CLOEXEC);
   ASSERT_GE(fd, 0);
-  EXPECT_NE(fcntl(fd, F_GETFD) & FD_CLOEXEC, 0);
+  int fdfl = fcntl(fd, F_GETFD);
+  ASSERT_GE(fdfl, 0);
+  EXPECT_NE(fdfl & FD_CLOEXEC, 0);
   close(fd);
 }
 #endif

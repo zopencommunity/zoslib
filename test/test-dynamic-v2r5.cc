@@ -8,6 +8,11 @@
 #include <time.h>
 #include "gtest/gtest.h"
 
+#ifdef _OE_SOCKETS
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#endif
+
 namespace {
 
 TEST(DynamicV2R5, clock_gettime) {
@@ -57,9 +62,65 @@ TEST_F(DynamicV2R5Temp, pipe2) {
 }
 
 #ifdef _OE_SOCKETS
-TEST_F(DynamicV2R5Temp, accept4) {
-  int ret = accept4(-1, 0, 0, SOCK_NONBLOCK);
-  EXPECT_LT(ret, 0);
+static int accept4_with_flags(int flags) {
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0)
+    return -1;
+
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  a.sin_port = 0;
+
+  if (bind(s, (struct sockaddr *)&a, sizeof(a)) < 0 ||
+      listen(s, 5) < 0) {
+    close(s);
+    return -1;
+  }
+
+  socklen_t alen = sizeof(a);
+  if (getsockname(s, (struct sockaddr *)&a, &alen) < 0) {
+    close(s);
+    return -1;
+  }
+
+  int c = socket(AF_INET, SOCK_STREAM, 0);
+  if (c < 0 || connect(c, (struct sockaddr *)&a, sizeof(a)) < 0) {
+    if (c >= 0)
+      close(c);
+    close(s);
+    return -1;
+  }
+
+  int fd = accept4(s, NULL, NULL, flags);
+  close(c);
+  close(s);
+  return fd;
+}
+
+TEST_F(DynamicV2R5Temp, accept4_legacy_nonblock) {
+  ASSERT_NE(accept4, nullptr);
+  int fd = accept4_with_flags(16);   /* zoslib published SOCK_NONBLOCK */
+  ASSERT_GE(fd, 0);
+  EXPECT_NE(fcntl(fd, F_GETFL) & O_NONBLOCK, 0);
+  close(fd);
+}
+
+TEST_F(DynamicV2R5Temp, accept4_le_nonblock) {
+  ASSERT_NE(accept4, nullptr);
+  int fd = accept4_with_flags(0x00000800);   /* LE SOCK_NONBLOCK */
+  ASSERT_GE(fd, 0);
+  EXPECT_NE(fcntl(fd, F_GETFL) & O_NONBLOCK, 0);
+  close(fd);
+}
+
+TEST_F(DynamicV2R5Temp, accept4_cloexec) {
+  ASSERT_NE(accept4, nullptr);
+  int fd = accept4_with_flags(SOCK_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  EXPECT_NE(fcntl(fd, F_GETFD) & FD_CLOEXEC, 0);
+  close(fd);
 }
 #endif
 #endif

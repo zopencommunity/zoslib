@@ -1724,6 +1724,8 @@ extern "C" void __tb(void) {
   }
 }
 
+#if defined(ZOSLIB_ENABLE_V2R5_FEATURES) || \
+    !(defined(__RT) && (__EDC_TARGET >= 0x42050000))
 #if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
 int __clock_gettime(clockid_t clk_id, struct timespec *tp) {
 #else
@@ -1735,6 +1737,7 @@ int clock_gettime(clockid_t clk_id, struct timespec *tp) {
   tp->tv_nsec = (value % 4096000000UL) * 1000 / 4096;
   return 0;
 }
+#endif
 
 extern "C" char* __get_le_version(void) {
   static char leversion[1024] = "";
@@ -3041,6 +3044,8 @@ int lutimes(const char *filename, const struct timeval tv[2]) {
 }
 #endif /* ZOSLIB_ENABLE_V2R5_FEATURES || !(__XPLAT && __UU) */
 
+#if defined(ZOSLIB_ENABLE_V2R5_FEATURES) || \
+    !(defined(__RT) && (__EDC_TARGET >= 0x42050000))
 #if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
 extern "C" int __nanosleep(const struct timespec *req, struct timespec *rem) {
 #else
@@ -3071,6 +3076,7 @@ extern "C" int nanosleep(const struct timespec *req, struct timespec *rem) {
 
   return rv;
 }
+#endif
 
 #define PPA_FUNC_LENGTH 256
 #define MAP_LE_FUNC(func, offset) (func = (typeof(func))((unsigned long*)__get_libvec_base() + (offset<<1)))

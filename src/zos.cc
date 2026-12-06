@@ -33,13 +33,12 @@
 #ifndef SOCK_CLOEXEC
 #define SOCK_CLOEXEC 0x00001000
 #endif
+/* zoslib published 16; LE uses 0x800.  Accept both independently of
+ * whichever value the system headers happen to define. */
+#define ZOSLIB_SOCK_NONBLOCK_LEGACY 16
+#define ZOSLIB_SOCK_NONBLOCK_LE     0x00000800
 #ifndef SOCK_NONBLOCK
-/* zoslib's published socket header defines this as 16. */
-#define SOCK_NONBLOCK 16
-#endif
-/* Also accept the LE/system value. */
-#ifndef ZOSLIB_SOCK_NONBLOCK_ALT
-#define ZOSLIB_SOCK_NONBLOCK_ALT 0x00000800
+#define SOCK_NONBLOCK ZOSLIB_SOCK_NONBLOCK_LEGACY
 #endif
 #include <iconv.h>
 #include <libgen.h>
@@ -2853,7 +2852,8 @@ extern "C" int __accept4(int s, struct sockaddr * addr,
     fd_flags |= FD_CLOEXEC;
   }
 
-  if (flags & (SOCK_NONBLOCK | ZOSLIB_SOCK_NONBLOCK_ALT)) {
+  if (flags & (ZOSLIB_SOCK_NONBLOCK_LEGACY |
+               ZOSLIB_SOCK_NONBLOCK_LE)) {
     file_flags |= O_NONBLOCK;
   }
  

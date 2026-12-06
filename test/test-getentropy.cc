@@ -25,6 +25,12 @@ TEST(GetentropyTest, Getentropy257) {
   memset(buf, 0, sizeof(buf));
 
   int rc = getentropy(buf, sizeof(buf));
+#if defined(__XPLAT)
+  /* Native LE getentropy enforces the POSIX 256-byte limit. */
+  EXPECT_EQ(rc, -1);
+  EXPECT_EQ(errno, EIO);
+#else
+  /* zoslib's fallback historically accepted 257 bytes. */
   EXPECT_EQ(rc, 0);
 
   bool buffer_is_null = true;
@@ -35,6 +41,7 @@ TEST(GetentropyTest, Getentropy257) {
     }
   }
   EXPECT_FALSE(buffer_is_null);
+#endif
 }
 
 TEST(GetentropyTest, Getentropy258) {

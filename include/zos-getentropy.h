@@ -33,5 +33,9 @@ __Z_EXPORT int getentropy(void* buffer, size_t length);
 }
 #endif
 
+#else
+/* __XPLAT: the system <unistd.h> provides the getentropy declaration. */
+#include <unistd.h>
+#endif // __XPLAT
+
 #endif // __ZOS_GET_ENTROPY_H_
-#endif // !__XPLAT

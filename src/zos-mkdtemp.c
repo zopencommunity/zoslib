@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
 
 typedef enum {
   cp_ebcdic,
@@ -42,8 +45,22 @@ enum {
   TempLen = sizeof(XXXXXX)-1
 };
 
-// getentropy() is provided by zoslib (zos-getentropy.cc).
-int __getentropy(void *buffer, size_t length);
+// Random bytes for the name: /dev/urandom, or a local xorshift generator
+// (seeded from time, pid and a counter) if it cannot be read.  Never touch
+// the program's rand() state.
+static void random_bytes(int fd, unsigned char *buf, size_t len) {
+  if (fd >= 0 && read(fd, buf, len) == (ssize_t)len)
+    return;
+  static unsigned long long state = 0;
+  if (state == 0)
+    state = ((unsigned long long)time(NULL) << 32) ^ (unsigned)getpid() ^ 0x9e3779b97f4a7c15ULL;
+  for (size_t i = 0; i < len; ++i) {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    buf[i] = (unsigned char)(state >> 24);
+  }
+}
 
 static char *real_mkdtemp(const CodePage_t *cp, char *templ) {
   if (!templ) {
@@ -65,20 +82,25 @@ static char *real_mkdtemp(const CodePage_t *cp, char *templ) {
   // Try random names until mkdir() succeeds.  A NUL picked from validChars
   // used to truncate the path to its parent directory, so mkdir() kept
   // failing with EEXIST and the nested loops ran ~1.35e9 times (a hang).
+  int fd = open("/dev/urandom", O_RDONLY);
   for (int tries = 0; tries < 10000; ++tries) {
     unsigned char rnd[TempLen];
-    if (__getentropy(rnd, sizeof(rnd)) != 0)
-      break;
+    random_bytes(fd, rnd, sizeof(rnd));
     for (int i = 0; i < TempLen; ++i)
       x[i] = cp->validChars[rnd[i] % nchars];
-    if (mkdir(templ, 0700) == 0)
+    if (mkdir(templ, 0700) == 0) {
+      if (fd >= 0)
+        close(fd);
       return templ;
+    }
     if (errno != EEXIST)
       break;
   }
 
   // restore the X's in the template
   int saved_errno = errno;
+  if (fd >= 0)
+    close(fd);
   memcpy(x, cp->xes, TempLen);
   errno = saved_errno;
   return NULL;

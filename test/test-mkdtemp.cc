@@ -37,8 +37,10 @@ TEST(MkdtempTest, MkdtempFullNames) {
 
 TEST(MkdtempTest, MkdtempBadTemplate) {
   char templ[] = "/tmp/dirXXXX";
+  errno = 0;
   EXPECT_EQ(mkdtemp(templ), nullptr);
   EXPECT_EQ(errno, EINVAL);
+  errno = 0;  // Do not leak EINVAL into later tests.
 }
 
 }

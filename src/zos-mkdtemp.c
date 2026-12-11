@@ -12,7 +12,8 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-#include <time.h>
+#include <stdint.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 typedef enum {
@@ -45,20 +46,34 @@ enum {
   TempLen = sizeof(XXXXXX)-1
 };
 
-// Random bytes for the name: /dev/urandom, or a local xorshift generator
-// (seeded from time, pid and a counter) if it cannot be read.  Never touch
+// z/OS only defines O_CLOEXEC when __XPLAT is defined; the value is
+// stable (see zos-acl.c).
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0x00001000
+#endif
+
+// Random bytes for the name: /dev/urandom, or a local xorshift generator if
+// it cannot be read.  The generator state belongs to one mkdtemp() call, so
+// concurrent calls share nothing; it is seeded from the time, the pid and
+// the address of the state (which differs between threads).  Never touch
 // the program's rand() state.
-static void random_bytes(int fd, unsigned char *buf, size_t len) {
+static void random_bytes(int fd, unsigned char *buf, size_t len,
+                         unsigned long long *state) {
   if (fd >= 0 && read(fd, buf, len) == (ssize_t)len)
     return;
-  static unsigned long long state = 0;
-  if (state == 0)
-    state = ((unsigned long long)time(NULL) << 32) ^ (unsigned)getpid() ^ 0x9e3779b97f4a7c15ULL;
+  if (*state == 0) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    *state = ((unsigned long long)tv.tv_sec << 32) ^
+             ((unsigned long long)tv.tv_usec << 12) ^
+             ((unsigned long long)getpid() << 40) ^
+             (unsigned long long)(uintptr_t)state ^ 0x9e3779b97f4a7c15ULL;
+  }
   for (size_t i = 0; i < len; ++i) {
-    state ^= state << 13;
-    state ^= state >> 7;
-    state ^= state << 17;
-    buf[i] = (unsigned char)(state >> 24);
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    buf[i] = (unsigned char)(*state >> 24);
   }
 }
 
@@ -82,10 +97,11 @@ static char *real_mkdtemp(const CodePage_t *cp, char *templ) {
   // Try random names until mkdir() succeeds.  A NUL picked from validChars
   // used to truncate the path to its parent directory, so mkdir() kept
   // failing with EEXIST and the nested loops ran ~1.35e9 times (a hang).
-  int fd = open("/dev/urandom", O_RDONLY);
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  unsigned long long state = 0;
   for (int tries = 0; tries < 10000; ++tries) {
     unsigned char rnd[TempLen];
-    random_bytes(fd, rnd, sizeof(rnd));
+    random_bytes(fd, rnd, sizeof(rnd), &state);
     for (int i = 0; i < TempLen; ++i)
       x[i] = cp->validChars[rnd[i] % nchars];
     if (mkdir(templ, 0700) == 0) {

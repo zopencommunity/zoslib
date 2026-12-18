@@ -8,10 +8,13 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 typedef enum {
   cp_ebcdic,
@@ -43,68 +46,86 @@ enum {
   TempLen = sizeof(XXXXXX)-1
 };
 
-static char *real_mkdtemp(CodePage_t cp, char *templ) {
+// z/OS only defines O_CLOEXEC when __XPLAT is defined; the value is
+// stable (see zos-acl.c).
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0x00001000
+#endif
+
+// Random bytes for the name: /dev/urandom, or a local xorshift generator if
+// it cannot be read.  The generator state belongs to one mkdtemp() call, so
+// concurrent calls share nothing; it is seeded from the time, the pid and
+// the address of the state (which differs between threads).  Never touch
+// the program's rand() state.
+static void random_bytes(int fd, unsigned char *buf, size_t len,
+                         unsigned long long *state) {
+  if (fd >= 0 && read(fd, buf, len) == (ssize_t)len)
+    return;
+  if (*state == 0) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    *state = ((unsigned long long)tv.tv_sec << 32) ^
+             ((unsigned long long)tv.tv_usec << 12) ^
+             ((unsigned long long)getpid() << 40) ^
+             (unsigned long long)(uintptr_t)state ^ 0x9e3779b97f4a7c15ULL;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    buf[i] = (unsigned char)(*state >> 24);
+  }
+}
+
+static char *real_mkdtemp(const CodePage_t *cp, char *templ) {
   if (!templ) {
-    errno=EINVAL;
+    errno = EINVAL;
     return NULL;
   }
-  int len = strlen(templ);
+  size_t len = strlen(templ);
 
-  if (len <TempLen || strncmp(templ+len-TempLen,cp.xes ,TempLen)!=0) {
-    errno=EINVAL;
+  if (len < TempLen || strncmp(templ + len - TempLen, cp->xes, TempLen) != 0) {
+    errno = EINVAL;
     return NULL;
   }
-#define validChars cp.validChars
-  srand(time(NULL));
-#define RANDOM_INT(max) (1 + rand()/((RAND_MAX + 1u) / (max) ))
-#define UPDATE_CHAR(n) templ[len-TempLen+n-1] = validChars[(s##n+c##n)%(sizeof validChars)]
 
-  // Pick the first random letter for each X
-  int s1 = RANDOM_INT(sizeof validChars);
-  int s2 = RANDOM_INT(sizeof validChars);
-  int s3 = RANDOM_INT(sizeof validChars);
-  int s4 = RANDOM_INT(sizeof validChars);
-  int s5 = RANDOM_INT(sizeof validChars);
-  int s6 = RANDOM_INT(sizeof validChars);
-  // Loop over all of the possible combinations until we find
-  // a name that doesn't exist.  For example: start with 
-  // dir-aaaaaa, if that doesn't exist try dir-aaaaab.
-  // Of course the try is something more random than dir-aaaaaa.
-  for (int c1=0; c1<sizeof validChars; ++c1) {
-    UPDATE_CHAR(1); // dir-aXXXXX
-    for (int c2=0; c2<sizeof validChars; ++c2) {
-      UPDATE_CHAR(2); // dir-aaXXXX
-      for (int c3=0; c3<sizeof validChars; ++c3) {
-        UPDATE_CHAR(3); // dir-aaaXXX
-        for (int c4=0; c4<sizeof validChars; ++c4) {
-          UPDATE_CHAR(4); // dir-aaaaXX
-          for (int c5=0; c5<sizeof validChars; ++c5) {
-            UPDATE_CHAR(5); // dir-aaaaaX
-            for (int c6=0; c6<sizeof validChars; ++c6) {
-              UPDATE_CHAR(6); // dir-aaaaaa
-              int rc = mkdir(templ, 0700);
-              if (rc==0)
-                return templ;
-              if (errno!=EEXIST) {
-                // restore the X's in the template
-                strncpy(templ+len-TempLen,cp.xes ,TempLen);
-                return NULL;
-              }
-            }
-          }
-        }
-      }
+  // Number of usable characters: sizeof includes the terminating NUL, which
+  // must never be picked (it would cut the name short, see below).
+  const size_t nchars = sizeof(cp->validChars) - 1;
+  char *x = templ + len - TempLen;
+
+  // Try random names until mkdir() succeeds.  A NUL picked from validChars
+  // used to truncate the path to its parent directory, so mkdir() kept
+  // failing with EEXIST and the nested loops ran ~1.35e9 times (a hang).
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  unsigned long long state = 0;
+  for (int tries = 0; tries < 10000; ++tries) {
+    unsigned char rnd[TempLen];
+    random_bytes(fd, rnd, sizeof(rnd), &state);
+    for (int i = 0; i < TempLen; ++i)
+      x[i] = cp->validChars[rnd[i] % nchars];
+    if (mkdir(templ, 0700) == 0) {
+      if (fd >= 0)
+        close(fd);
+      return templ;
     }
+    if (errno != EEXIST)
+      break;
   }
+
   // restore the X's in the template
-  strncpy(templ+len-TempLen,cp.xes,TempLen);
+  int saved_errno = errno;
+  if (fd >= 0)
+    close(fd);
+  memcpy(x, cp->xes, TempLen);
+  errno = saved_errno;
   return NULL;
 }
 
 __Z_EXPORT char *__mkdtemp_a(char *templ) {
-  return real_mkdtemp(CharTraitsAscii, templ);
+  return real_mkdtemp(&CharTraitsAscii, templ);
 }
 
 __Z_EXPORT char *__mkdtemp_e(char *templ) {
-  return real_mkdtemp(CharTraitsEbcdic, templ);
+  return real_mkdtemp(&CharTraitsEbcdic, templ);
 }

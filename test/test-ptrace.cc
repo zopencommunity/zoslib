@@ -84,7 +84,9 @@ TEST(PtraceTest, ReadBlockFromSharedMemory) {
     waitpid(pid, &status, 0);
     ASSERT_TRUE(WIFSTOPPED(status));
 
-    // Use PT_READ_BLOCK to read the 8-byte long.
+    // Use PT_READ_BLOCK to read the 8-byte long.  A successful call does
+    // not clear errno, so reset it before checking it below.
+    errno = 0;
     long ret = ptrace(PT_READ_BLOCK, pid, shared_addr, (void*)sizeof(long), &buffer_for_result);
     
     ASSERT_EQ(ret, sizeof(long)) << "PTRACE_READ_BLOCK should return the length read.";

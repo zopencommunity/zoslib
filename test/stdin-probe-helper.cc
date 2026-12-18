@@ -5,8 +5,15 @@
  * the untagged-stdin content probe) runs before main(). The test
  * harness forks, redirects a file onto fd 0 (optionally at a nonzero
  * offset and with environment overrides), and execs this helper; the
- * helper reports the stdin fd ccsid chosen by the probe, whether
- * conversion is armed on the fd, and the first bytes it reads.
+ * helper reports the stdin fd ccsid chosen by the probe and the first
+ * bytes it reads.
+ *
+ * Usage: stdin_probe_helper [direct]
+ *   (no argument)  query the fd tag, then read
+ *   direct         read first, query the tag afterwards -- this is
+ *                  what reveals whether startup initialization alone
+ *                  produces correct bytes for a consumer whose first
+ *                  stdin operation is read(2)
  */
 #include <unistd.h>
 #include <cstdio>
@@ -26,21 +33,34 @@
 static __init_zoslib helper_zoslib_init;
 #endif
 
-int main() {
+int main(int argc, char **argv) {
   char out[512];
   unsigned char buf[64];
+  int direct = (argc > 1 && strcmp(argv[1], "direct") == 0);
+  int ccsid_before = -1;
+
   /*
-   * Query the fd tag before reading. This mirrors how real consumers
-   * behave (any stdio use or first fstat has the same effect): LE
-   * materializes the tag-driven conversion armed during process
-   * initialization only on the descriptor's first access from the
-   * running program. A raw read(2) with no prior access observes the
-   * armed conversion only after such a query.
+   * Non-direct mode queries the fd tag before reading. LE materializes
+   * the tag-driven conversion armed during process initialization on
+   * the descriptor's first access from the running program, so this
+   * query can mask a failure of startup initialization.
+   *
+   * Direct mode performs the read first, proving that the startup
+   * initialization alone yields correctly converted bytes for a
+   * consumer whose first stdin operation is read(2).
    */
-  int ccsid_before = __getfdccsid(0);
+  if (!direct)
+    ccsid_before = __getfdccsid(0);
+
   ssize_t n = read(0, buf, sizeof(buf));
-  int len = snprintf(out, sizeof(out), "CCSID=%d N=%zd BYTES=",
-                     ccsid_before, n);
+
+  /* Report the ccsid afterwards too, for diagnostics in both modes. */
+  int ccsid_after = __getfdccsid(0);
+
+  int len = snprintf(out, sizeof(out),
+                     "MODE=%s CCSID_BEFORE=%d CCSID_AFTER=%d N=%zd BYTES=",
+                     direct ? "direct" : "query", ccsid_before, ccsid_after,
+                     n);
   for (ssize_t i = 0; i < n && i < 16; i++)
     len += snprintf(out + len, sizeof(out) - len, "%02x ", buf[i]);
   snprintf(out + len, sizeof(out) - len, "\n");

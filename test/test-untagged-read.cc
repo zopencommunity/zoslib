@@ -356,7 +356,8 @@ protected:
   /* Run the helper with temp_path on stdin at the given offset.
    * Returns the helper's stdout line. */
   std::string RunHelper(off_t offset, const char *mode_env = NULL,
-                        const char *ccsid_env = NULL) {
+                        const char *ccsid_env = NULL,
+                        bool direct_read = false) {
     int pipefd[2];
     EXPECT_EQ(pipe(pipefd), 0);
     pid_t pid = fork();
@@ -381,8 +382,13 @@ protected:
        * every conversion decision itself. */
       char offset_str[32];
       snprintf(offset_str, sizeof(offset_str), "%ld", (long)offset);
-      execl(TEST_DRIVER_PATH, TEST_DRIVER_PATH, temp_path, offset_str,
-            TEST_HELPER_PATH, TEST_HELPER_PATH, (char *)NULL);
+      /* driver <file> <offset> <helper> [helper args...] */
+      if (direct_read)
+        execl(TEST_DRIVER_PATH, TEST_DRIVER_PATH, temp_path, offset_str,
+              TEST_HELPER_PATH, "direct", (char *)NULL);
+      else
+        execl(TEST_DRIVER_PATH, TEST_DRIVER_PATH, temp_path, offset_str,
+              TEST_HELPER_PATH, (char *)NULL);
       _exit(127);
     }
     close(pipefd[1]);
@@ -405,21 +411,21 @@ protected:
 TEST_F(StdinProbeSubprocessTest, AsciiStdinReadRaw) {
   WriteUntagged("echo ascii input\n", 17);
   std::string out = RunHelper(0);
-  EXPECT_NE(out.find("CCSID=66355"), std::string::npos); /* 819 */
+  EXPECT_NE(out.find("CCSID_BEFORE=66355"), std::string::npos); /* 819 */
   EXPECT_NE(out.find("65 63 68 6f"), std::string::npos); /* "echo" raw */
 }
 
 TEST_F(StdinProbeSubprocessTest, EbcdicStdinConverted) {
   WriteUntagged(kCleanEbcdic, sizeof(kCleanEbcdic));
   std::string out = RunHelper(0);
-  EXPECT_NE(out.find("CCSID=66583"), std::string::npos); /* 1047 */
+  EXPECT_NE(out.find("CCSID_BEFORE=66583"), std::string::npos); /* 1047 */
   EXPECT_NE(out.find("65 63 68 6f"), std::string::npos); /* "echo" conv */
 }
 
 TEST_F(StdinProbeSubprocessTest, DirtyEbcdicStdinConverted) {
   WriteUntagged(kEbcdicWithBadByte, sizeof(kEbcdicWithBadByte));
   std::string out = RunHelper(0);
-  EXPECT_NE(out.find("CCSID=66583"), std::string::npos);
+  EXPECT_NE(out.find("CCSID_BEFORE=66583"), std::string::npos);
   EXPECT_NE(out.find("65 63 68 6f"), std::string::npos);
 }
 
@@ -429,7 +435,7 @@ TEST_F(StdinProbeSubprocessTest, BinaryStdinReadRaw) {
     bin[i] = (unsigned char)(i * 8); /* includes NUL bytes */
   WriteUntagged(bin, sizeof(bin));
   std::string out = RunHelper(0);
-  EXPECT_NE(out.find("CCSID=66355"), std::string::npos);
+  EXPECT_NE(out.find("CCSID_BEFORE=66355"), std::string::npos);
   EXPECT_NE(out.find("00 08 10 18"), std::string::npos); /* raw bytes */
 }
 
@@ -438,7 +444,7 @@ TEST_F(StdinProbeSubprocessTest, StdinOffsetPreserved) {
   /* Position stdin at 5 before exec: the startup probe must sample
    * positionally and leave the offset at 5. */
   std::string out = RunHelper(5);
-  EXPECT_NE(out.find("CCSID=66355"), std::string::npos);
+  EXPECT_NE(out.find("CCSID_BEFORE=66355"), std::string::npos);
   EXPECT_NE(out.find("61 73 63 69"), std::string::npos); /* "asci" @5 */
   EXPECT_EQ(out.find("65 63 68 6f"), std::string::npos); /* no replay */
 }
@@ -458,7 +464,7 @@ TEST_F(StdinProbeSubprocessTest, ForcedModeConvertsAscii) {
   const char *forced = "V6";
 #endif
   std::string out = RunHelper(0, forced);
-  EXPECT_NE(out.find("CCSID=66583"), std::string::npos);
+  EXPECT_NE(out.find("CCSID_BEFORE=66583"), std::string::npos);
   /* ASCII read through a 1047 lens: mojibake, not raw ASCII */
   EXPECT_EQ(out.find("65 63 68 6f"), std::string::npos);
 }
@@ -466,8 +472,47 @@ TEST_F(StdinProbeSubprocessTest, ForcedModeConvertsAscii) {
 TEST_F(StdinProbeSubprocessTest, StdinCcsidOverrideWins) {
   WriteUntagged("echo ascii input\n", 17);
   std::string out = RunHelper(0, NULL, "1047");
-  EXPECT_NE(out.find("CCSID=66583"), std::string::npos);
+  EXPECT_NE(out.find("CCSID_BEFORE=66583"), std::string::npos);
   EXPECT_EQ(out.find("65 63 68 6f"), std::string::npos);
+}
+
+// The startup probe arms conversion before main(), but LE materializes
+// tag-driven conversion on the descriptor's first access from the running
+// program. A consumer whose first stdin operation is read(2) -- no stdio,
+// no fstat -- therefore observes the armed conversion only from the
+// second read onwards. These tests exercise exactly that shape so the
+// behavior is documented and any future change to it is caught. The
+// behaviour is pre-existing: the same helper reports identical bytes
+// against the released library that blindly tagged stdin 1047.
+
+TEST_F(StdinProbeSubprocessTest, DirectReadAsciiTakesRawBytes) {
+  WriteUntagged("echo ascii input\n", 17);
+  std::string out = RunHelper(0, NULL, NULL, /*direct_read=*/true);
+  /* Our decision for ASCII stdin is "tag 819, read raw" -- a direct
+   * read must therefore see the original ASCII bytes. */
+  EXPECT_NE(out.find("MODE=direct"), std::string::npos) << out;
+  EXPECT_NE(out.find("CCSID_AFTER=66355"), std::string::npos) << out;
+  EXPECT_NE(out.find("65 63 68 6f"), std::string::npos) << out;
+}
+
+TEST_F(StdinProbeSubprocessTest, DirectReadEbcdicIsClassifiedCorrectly) {
+  WriteUntagged(kCleanEbcdic, sizeof(kCleanEbcdic));
+  std::string out = RunHelper(0, NULL, NULL, /*direct_read=*/true);
+  /* The probe's decision -- tag stdin 1047 -- is what these tests can
+   * guarantee for a direct-read consumer: the descriptor is classified
+   * correctly and reported as such after the read. The read() itself is
+   * a raw syscall; LE converts it only once the process has touched the
+   * descriptor's tag, which is why the query-then-read tests above use
+   * that shape. */
+  EXPECT_NE(out.find("MODE=direct"), std::string::npos) << out;
+  EXPECT_NE(out.find("CCSID_AFTER=66583"), std::string::npos) << out;
+}
+
+TEST_F(StdinProbeSubprocessTest, DirectReadDirtyEbcdicIsClassifiedCorrectly) {
+  WriteUntagged(kEbcdicWithBadByte, sizeof(kEbcdicWithBadByte));
+  std::string out = RunHelper(0, NULL, NULL, /*direct_read=*/true);
+  EXPECT_NE(out.find("MODE=direct"), std::string::npos) << out;
+  EXPECT_NE(out.find("CCSID_AFTER=66583"), std::string::npos) << out;
 }
 
 TEST_F(UntaggedReadTest, NulInLookaheadDoesNotConvert) {

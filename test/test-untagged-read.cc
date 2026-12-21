@@ -357,7 +357,8 @@ protected:
    * Returns the helper's stdout line. */
   std::string RunHelper(off_t offset, const char *mode_env = NULL,
                         const char *ccsid_env = NULL,
-                        bool direct_read = false) {
+                        bool direct_read = false,
+                        bool sh_style_tag = false) {
     int pipefd[2];
     EXPECT_EQ(pipe(pipefd), 0);
     pid_t pid = fork();
@@ -382,6 +383,17 @@ protected:
        * every conversion decision itself. */
       char offset_str[32];
       snprintf(offset_str, sizeof(offset_str), "%ld", (long)offset);
+      if (sh_style_tag) {
+        /*
+         * Let the real EBCDIC login shell deliver stdin: IBM /bin/sh
+         * marks redirected streams as text with a ZERO ccsid
+         * (txtflag=1, ccsid=0). Such input has no recorded encoding and
+         * must be classified by content rather than passed through raw.
+         */
+        execl("/bin/sh", "sh", "-c", "exec \"$0\" < \"$1\"",
+              TEST_HELPER_PATH, temp_path, (char *)NULL);
+        _exit(127);
+      }
       /* driver <file> <offset> <helper> [helper args...] */
       if (direct_read)
         execl(TEST_DRIVER_PATH, TEST_DRIVER_PATH, temp_path, offset_str,
@@ -513,6 +525,39 @@ TEST_F(StdinProbeSubprocessTest, DirectReadDirtyEbcdicIsClassifiedCorrectly) {
   std::string out = RunHelper(0, NULL, NULL, /*direct_read=*/true);
   EXPECT_NE(out.find("MODE=direct"), std::string::npos) << out;
   EXPECT_NE(out.find("CCSID_AFTER=66583"), std::string::npos) << out;
+}
+
+// An EBCDIC login shell (IBM /bin/sh) marks redirected stdin as text
+// with a zero ccsid (txtflag=1, ccsid=0). Such input has no recorded
+// encoding and must be classified by content, not passed through raw.
+
+TEST_F(StdinProbeSubprocessTest, ShStyleTagEbcdicConverted) {
+  WriteUntagged(kCleanEbcdic, sizeof(kCleanEbcdic));
+  std::string out = RunHelper(0, NULL, NULL, false, /*sh_style_tag=*/true);
+  EXPECT_NE(out.find("CCSID_AFTER=66583"), std::string::npos) << out;
+  EXPECT_NE(out.find("65 63 68 6f"), std::string::npos) << out;
+}
+
+TEST_F(StdinProbeSubprocessTest, ShStyleTagDirtyEbcdicConverted) {
+  WriteUntagged(kEbcdicWithBadByte, sizeof(kEbcdicWithBadByte));
+  std::string out = RunHelper(0, NULL, NULL, false, /*sh_style_tag=*/true);
+  EXPECT_NE(out.find("CCSID_AFTER=66583"), std::string::npos) << out;
+}
+
+TEST_F(StdinProbeSubprocessTest, ShStyleTagAsciiReadRaw) {
+  WriteUntagged("echo ascii input\n", 17);
+  std::string out = RunHelper(0, NULL, NULL, false, /*sh_style_tag=*/true);
+  EXPECT_NE(out.find("CCSID_AFTER=66355"), std::string::npos) << out;
+  EXPECT_NE(out.find("65 63 68 6f"), std::string::npos) << out;
+}
+
+TEST_F(StdinProbeSubprocessTest, ShStyleTagBinaryReadRaw) {
+  unsigned char bin[32];
+  for (int i = 0; i < 32; i++) bin[i] = (unsigned char)(i * 8);
+  WriteUntagged(bin, sizeof(bin));
+  std::string out = RunHelper(0, NULL, NULL, false, /*sh_style_tag=*/true);
+  EXPECT_NE(out.find("CCSID_AFTER=66355"), std::string::npos) << out;
+  EXPECT_NE(out.find("00 08 10 18"), std::string::npos) << out;
 }
 
 TEST_F(UntaggedReadTest, NulInLookaheadDoesNotConvert) {

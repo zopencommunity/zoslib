@@ -2738,9 +2738,16 @@ int __zinit::initialize(const zoslib_config_t &aconfig) {
      * actually looks like.
      */
     struct stat st;
+    /*
+     * "Untagged" here means no CCSID is recorded (ft_ccsid == 0). The
+     * text flag is deliberately NOT required to be 0: an EBCDIC login
+     * shell (IBM /bin/sh) marks redirected streams as text with a
+     * zero CCSID (txtflag=1, ccsid=0), and such input must still be
+     * classified by content rather than passed through raw.
+     */
     int stdin_is_untagged_file =
         fstat(STDIN_FILENO, &st) == 0 && S_ISREG(st.st_mode) &&
-        st.st_tag.ft_txtflag == 0 && st.st_tag.ft_ccsid == 0 &&
+        st.st_tag.ft_ccsid == 0 &&
         lseek(STDIN_FILENO, 0, SEEK_CUR) != (off_t)-1;
     if (stdin_is_untagged_file) {
       /*

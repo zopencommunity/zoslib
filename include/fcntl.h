@@ -51,4 +51,10 @@ __Z_EXPORT extern int creat(const char *filename, mode_t mode) __asm("__creat_as
 
 #endif
 
+#if defined(ZOSLIB_ENABLE_V2R5_FEATURES)
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0x00001000
+#endif
+#endif
+
 #endif

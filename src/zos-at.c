@@ -165,6 +165,22 @@ static char *__at_symlink_target(int path_based, int dirfd,
     return NULL;
 
   target[n] = '\0';
+
+  /* z/OS kernel symbolic substitution ($SYSNAME, $VERSION, $SYSSYMA, ...)
+   * is not performed by readlink().  Let realpath() resolve the link through
+   * the kernel first when the raw target asks for substitution. */
+  if (target[0] == '$' || (target[0] == '/' && target[1] == '$')) {
+    char *full = __at_path(dirfd, path);
+    if (full != NULL) {
+      char resolved[PATH_MAX];
+      if (realpath(full, resolved) != NULL && strchr(resolved, '$') == NULL) {
+        free(full);
+        return strdup(resolved);
+      }
+      free(full);
+    }
+  }
+
   if (target[0] == '/')
     return strdup(target);
 
@@ -185,6 +201,75 @@ static char *__at_symlink_target(int path_based, int dirfd,
   return result;
 }
 
+/* lstat relative to DIRFD, or as a pathname for AT_FDCWD/absolute paths. */
+static int __at_lstat_path(int dirfd, const char *path, struct stat *st) {
+  if (dirfd == AT_FDCWD || (path != NULL && path[0] == '/'))
+    return lstat(path, st);
+  return fstatat(dirfd, path, st, AT_SYMLINK_NOFOLLOW);
+}
+
+/* Determine the filesystem of PATH's parent using DIRFD-relative opens.
+ * This keeps working when an ancestor is no longer reachable by absolute
+ * pathname but the already-open directory descriptor still is. */
+static int __at_fs_from_parent(int dirfd, const char *path,
+                               struct statfs *sfs) {
+  char *parent = strdup(path);
+  if (parent == NULL) {
+    errno = ENOMEM;
+    return -1;
+  }
+
+  size_t plen = strlen(parent);
+  while (plen > 1 && parent[plen - 1] == '/')
+    parent[--plen] = '\0';
+
+  char *slash = strrchr(parent, '/');
+  if (slash == NULL) {
+    free(parent);
+    return fstatfs(dirfd, sfs);
+  }
+
+  if (slash == parent)
+    parent[1] = '\0';
+  else
+    *slash = '\0';
+
+#ifdef O_PATH
+  int pfd = openat(dirfd, parent, O_PATH | O_DIRECTORY);
+#else
+  int pfd = openat(dirfd, parent, O_RDONLY | O_DIRECTORY);
+#endif
+  int err = errno;
+  if (pfd >= 0) {
+    int rc = fstatfs(pfd, sfs);
+    err = errno;
+    close(pfd);
+    free(parent);
+    errno = err;
+    return rc;
+  }
+
+  if (err != EINVAL && err != ENOTSUP && err != EOPNOTSUPP && err != EACCES) {
+    free(parent);
+    errno = err;
+    return -1;
+  }
+
+  char *full_parent = __at_path(dirfd, parent);
+  err = errno;
+  free(parent);
+  if (full_parent == NULL) {
+    errno = err;
+    return -1;
+  }
+
+  int rc = statfs(full_parent, sfs);
+  err = errno;
+  free(full_parent);
+  errno = err;
+  return rc;
+}
+
 static int __at_fs_type_depth(int dirfd, const char *path, long *type,
                               int depth);
 
@@ -198,6 +283,49 @@ static int __at_fs_type_depth(int dirfd, const char *path, long *type,
   if (path == NULL || path[0] == '\0') {
     errno = ENOENT;
     return -1;
+  }
+
+  if (dirfd != AT_FDCWD && path[0] != '/') {
+#ifdef O_PATH
+    int tfd = openat(dirfd, path, O_PATH);
+#else
+    int tfd = openat(dirfd, path, O_RDONLY);
+#endif
+    if (tfd >= 0) {
+      int rc = fstatfs(tfd, &sfs);
+      int err = errno;
+      close(tfd);
+      errno = err;
+      if (rc < 0)
+        return -1;
+      *type = sfs.f_type;
+      return 0;
+    }
+
+    int terr = errno;
+    if (terr == ENOENT || terr == ENOTDIR) {
+      /* A dangling final symlink: resolve it before falling back to the
+       * parent's filesystem. */
+      if (depth > 0) {
+        struct stat lst;
+        if (fstatat(dirfd, path, &lst, AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISLNK(lst.st_mode)) {
+          char *target = __at_symlink_target(0, dirfd, path);
+          if (target == NULL)
+            return -1;
+          int rc = __at_fs_type_depth(dirfd, target, type, depth - 1);
+          int err = errno;
+          free(target);
+          errno = err;
+          return rc;
+        }
+      }
+
+      if (__at_fs_from_parent(dirfd, path, &sfs) == 0) {
+        *type = sfs.f_type;
+        return 0;
+      }
+    }
   }
 
   char *full = __at_path(dirfd, path);
@@ -235,75 +363,8 @@ static int __at_fs_type_depth(int dirfd, const char *path, long *type,
     }
   }
 
-  /* The target does not exist.  Open its parent directory through DIRFD so
-   * the filesystem is determined after resolving mount crossings. */
-  char *parent = strdup(path);
-  if (parent == NULL) {
-    errno = ENOMEM;
+  if (__at_fs_from_parent(dirfd, path, &sfs) < 0)
     return -1;
-  }
-
-  size_t plen = strlen(parent);
-  while (plen > 1 && parent[plen - 1] == '/')
-    parent[--plen] = '\0';
-
-  char *slash = strrchr(parent, '/');
-  if (slash == NULL) {
-    free(parent);
-    if (fstatfs(dirfd, &sfs) < 0)
-      return -1;
-    *type = sfs.f_type;
-    return 0;
-  }
-
-  if (slash == parent)
-    parent[1] = '\0';
-  else
-    *slash = '\0';
-
-  /* O_PATH refers to the parent without requiring read permission.  Fall
-   * back to a read-only directory open on systems where O_PATH is not
-   * available, then to a pathname-based statfs as a last resort. */
-#ifdef O_PATH
-  int pfd = openat(dirfd, parent, O_PATH | O_DIRECTORY);
-#else
-  int pfd = openat(dirfd, parent, O_RDONLY | O_DIRECTORY);
-#endif
-  int err = errno;
-  if (pfd >= 0) {
-    int rc = fstatfs(pfd, &sfs);
-    err = errno;
-    close(pfd);
-    free(parent);
-    errno = err;
-    if (rc < 0)
-      return -1;
-    *type = sfs.f_type;
-    return 0;
-  }
-
-  if (err != EINVAL && err != ENOTSUP && err != EOPNOTSUPP &&
-      err != EACCES) {
-    free(parent);
-    errno = err;
-    return -1;
-  }
-
-  char *full_parent = __at_path(dirfd, parent);
-  err = errno;
-  free(parent);
-  if (full_parent == NULL) {
-    errno = err;
-    return -1;
-  }
-
-  int rc = statfs(full_parent, &sfs);
-  err = errno;
-  free(full_parent);
-  errno = err;
-  if (rc < 0)
-    return -1;
-
   *type = sfs.f_type;
   return 0;
 }
@@ -361,7 +422,7 @@ static int __at_open_common(int path_based, int dirfd, const char *path,
             return -1;
 
           int opened = 0;
-          int depth = 0;
+          int depth = 1; /* the link at PATH was the first resolution */
           for (;;) {
             fd = __at_do_open(path_based, dirfd, target, flags | O_EXCL,
                               mode);
@@ -378,7 +439,7 @@ static int __at_open_common(int path_based, int dirfd, const char *path,
             struct stat tst;
             if (__at_lstat(path_based, dirfd, target, &tst) == 0 &&
                 S_ISLNK(tst.st_mode)) {
-              if (++depth > 40) {
+              if (++depth > 8) {
                 errno = ELOOP;
                 break;
               }
@@ -493,6 +554,20 @@ __Z_EXPORT int __openat_ascii(int dirfd, const char *path, int flags, ...) {
     free(p);
     errno = saved_errno;
     return fd;
+  }
+
+  /* O_NOFOLLOW and O_EXCL must reject a final symlink before any
+   * filesystem probe tries to resolve it. */
+  if ((flags & O_CREAT) && (flags & (O_EXCL | O_NOFOLLOW)) && path != NULL) {
+    struct stat lst;
+    if (__at_lstat_path(dirfd, path, &lst) == 0) {
+      if ((flags & O_EXCL) || S_ISLNK(lst.st_mode)) {
+        errno = (flags & O_EXCL) ? EEXIST : ELOOP;
+        return -1;
+      }
+    } else if (errno != ENOENT) {
+      return -1;
+    }
   }
 
   /* Native openat() preserves the dirfd identity and is the happy path on

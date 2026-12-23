@@ -134,6 +134,76 @@ TEST_F(AtTest, NoFollowFinalSymlinkIsRejected) {
   close(dirfd);
 }
 
+TEST_F(AtTest, NoFollowDanglingSymlinkWithMissingParent) {
+  ASSERT_EQ(symlink("missing/target", path("link").c_str()), 0);
+
+  int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+  ASSERT_GE(dirfd, 0);
+
+  errno = 0;
+  int fd = __openat_ascii(dirfd, "link",
+                          O_CREAT | O_WRONLY | O_NOFOLLOW, 0600);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(errno, ELOOP);
+  close(dirfd);
+}
+
+TEST_F(AtTest, ExclusiveCreateDanglingSymlinkWithMissingParent) {
+  ASSERT_EQ(symlink("missing/target", path("link").c_str()), 0);
+
+  int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+  ASSERT_GE(dirfd, 0);
+
+  errno = 0;
+  int fd = __openat_ascii(dirfd, "link",
+                          O_CREAT | O_WRONLY | O_EXCL, 0600);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(errno, EEXIST);
+  close(dirfd);
+}
+
+TEST_F(AtTest, SymlinkChainLimitIsEight) {
+  int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+  ASSERT_GE(dirfd, 0);
+
+  /* Eight links are allowed. */
+  ASSERT_EQ(symlink("c2", path("c1").c_str()), 0);
+  ASSERT_EQ(symlink("c3", path("c2").c_str()), 0);
+  ASSERT_EQ(symlink("c4", path("c3").c_str()), 0);
+  ASSERT_EQ(symlink("c5", path("c4").c_str()), 0);
+  ASSERT_EQ(symlink("c6", path("c5").c_str()), 0);
+  ASSERT_EQ(symlink("c7", path("c6").c_str()), 0);
+  ASSERT_EQ(symlink("c8", path("c7").c_str()), 0);
+  ASSERT_EQ(symlink("ctarget", path("c8").c_str()), 0);
+
+  int fd = __openat_ascii(dirfd, "c1", O_CREAT | O_WRONLY, 0600);
+  EXPECT_GE(fd, 0) << strerror(errno);
+  if (fd >= 0)
+    close(fd);
+
+  const char *chain[] = {"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"};
+  for (const char **name = chain; *name != nullptr; ++name)
+    unlink(path(*name).c_str());
+  unlink(path("ctarget").c_str());
+
+  /* Nine links exceed z/OS's pathname traversal limit. */
+  ASSERT_EQ(symlink("c2", path("c1").c_str()), 0);
+  ASSERT_EQ(symlink("c3", path("c2").c_str()), 0);
+  ASSERT_EQ(symlink("c4", path("c3").c_str()), 0);
+  ASSERT_EQ(symlink("c5", path("c4").c_str()), 0);
+  ASSERT_EQ(symlink("c6", path("c5").c_str()), 0);
+  ASSERT_EQ(symlink("c7", path("c6").c_str()), 0);
+  ASSERT_EQ(symlink("c8", path("c7").c_str()), 0);
+  ASSERT_EQ(symlink("c9", path("c8").c_str()), 0);
+  ASSERT_EQ(symlink("ctarget", path("c9").c_str()), 0);
+
+  errno = 0;
+  fd = __openat_ascii(dirfd, "c1", O_CREAT | O_WRONLY, 0600);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(errno, ELOOP);
+  close(dirfd);
+}
+
 TEST_F(AtTest, TrailingSlashOnMissingPathDoesNotCreate) {
   int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
   ASSERT_GE(dirfd, 0);

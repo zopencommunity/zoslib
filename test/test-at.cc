@@ -1,5 +1,7 @@
+#if defined(__TARGET_LIB__) && __TARGET_LIB__ >= 0x42050000
 #define _XPLATFORM_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include <gtest/gtest.h>
 
@@ -11,6 +13,8 @@
 #include <unistd.h>
 
 #include <string>
+
+#if defined(__SUSV4_POSIX)
 
 extern "C" int __openat_ascii(int dirfd, const char *path, int flags, ...);
 extern "C" int __renameat_ascii(int fd1, const char *src, int fd2,
@@ -199,3 +203,5 @@ TEST_F(AtTest, LinkatWithTwoDirfdsDoesNotPinSourceDirfd) {
 }
 
 } // namespace
+
+#endif // __SUSV4_POSIX

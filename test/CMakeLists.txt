@@ -57,3 +57,112 @@ foreach(runner cctest cctest_a)
       TEST_LIB_DIR="${PROJECT_BINARY_DIR}/lib")
   add_dependencies(${runner} stdin_probe_helper stdin_probe_driver)
 endforeach()
+
+# Regression checks for the LE-compatible ACL activation gate in
+# include/sys/acl.h.  The normal cctest build always has _ALL_SOURCE,
+# which implies _OPEN_SYS, so it cannot exercise the inactive branches.
+include(CheckCSourceCompiles)
+
+set(_acl_guard_saved_includes "${CMAKE_REQUIRED_INCLUDES}")
+set(_acl_guard_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+set(CMAKE_REQUIRED_INCLUDES "${PROJECT_SOURCE_DIR}/include")
+set(CMAKE_REQUIRED_FLAGS
+    "${CMAKE_REQUIRED_FLAGS} -mzos-target=zosv2r5 -m64 -fzos-le-char-mode=ascii")
+
+# No _OPEN_SYS: the header must not create it, expose zoslib ACL
+# declarations, or install zoslib replacement macros.
+unset(ACL_GUARD_NO_OPEN_SYS CACHE)
+check_c_source_compiles([=[
+#include <features.h>
+#undef __EDC_TARGET
+#define __EDC_TARGET 0x42050000
+#undef _OPEN_SYS
+#undef _ALL_SOURCE
+#include <sys/acl.h>
+#ifdef _OPEN_SYS
+#error "zoslib ACL header introduced _OPEN_SYS"
+#endif
+#ifdef __zos_acl_get_file_replaced
+#error "zoslib ACL override unexpectedly active"
+#endif
+#ifdef ACL_USER_OBJ
+#error "zoslib ACL macros unexpectedly visible"
+#endif
+int main(void) { return 0; }
+]=] ACL_GUARD_NO_OPEN_SYS)
+if(NOT ACL_GUARD_NO_OPEN_SYS)
+  message(FATAL_ERROR "ACL guard: no-_OPEN_SYS configuration failed")
+endif()
+
+# _OPEN_SYS with a target below V1R3: LE does not expose ACL, and the
+# zoslib override must stay inactive.
+unset(ACL_GUARD_OLD_TARGET CACHE)
+check_c_source_compiles([=[
+/* Keep LE from emitting unusable V1R3 declarations below the gate. */
+#include <features.h>
+#undef __new4103
+#define __new4103(ret, func, parms)
+#undef __EDC_TARGET
+#define __EDC_TARGET 0x41020000
+#undef _OPEN_SYS
+#define _OPEN_SYS 1
+#include <sys/acl.h>
+#ifdef __zos_acl_get_file_replaced
+#error "zoslib ACL override active below __EDC_LE4103"
+#endif
+#ifdef ACL_USER_OBJ
+#error "zoslib ACL macros visible below __EDC_LE4103"
+#endif
+int main(void) { return 0; }
+]=] ACL_GUARD_OLD_TARGET)
+if(NOT ACL_GUARD_OLD_TARGET)
+  message(FATAL_ERROR "ACL guard: below-V1R3 configuration failed")
+endif()
+
+# _OPEN_SYS at V1R3 without override: preserve the system declarations
+# but do not install zoslib replacements.
+unset(ACL_GUARD_SYSTEM_DECLS CACHE)
+check_c_source_compiles([=[
+#include <features.h>
+#undef __EDC_TARGET
+#define __EDC_TARGET 0x41030000
+#undef _OPEN_SYS
+#define _OPEN_SYS 1
+#include <sys/acl.h>
+#ifdef __zos_acl_get_file_replaced
+#error "zoslib ACL override active without ZOSLIB_OVERRIDE_CLIB"
+#endif
+#ifdef acl_entry_t
+#error "zoslib ACL entry remap active without override"
+#endif
+int main(void) { acl_t acl = 0; return acl != 0; }
+]=] ACL_GUARD_SYSTEM_DECLS)
+if(NOT ACL_GUARD_SYSTEM_DECLS)
+  message(FATAL_ERROR "ACL guard: system-declaration configuration failed")
+endif()
+
+# _OPEN_SYS at V1R3 with override: the zoslib POSIX API must be visible.
+unset(ACL_GUARD_OVERRIDE_ACTIVE CACHE)
+check_c_source_compiles([=[
+#include <features.h>
+#undef __EDC_TARGET
+#define __EDC_TARGET 0x41030000
+#undef _OPEN_SYS
+#define _OPEN_SYS 1
+#undef ZOSLIB_OVERRIDE_CLIB
+#define ZOSLIB_OVERRIDE_CLIB 1
+#include <sys/acl.h>
+#ifndef ACL_TYPE_ACCESS
+#error "zoslib ACL override not active with ZOSLIB_OVERRIDE_CLIB"
+#endif
+#ifndef acl_entry_t
+#error "zoslib ACL entry type not remapped"
+#endif
+int main(void) { acl_t acl = 0; return acl != 0; }
+]=] ACL_GUARD_OVERRIDE_ACTIVE)
+if(NOT ACL_GUARD_OVERRIDE_ACTIVE)
+  message(FATAL_ERROR "ACL guard: override-active configuration failed")
+endif()
+
+set(CMAKE_REQUIRED_INCLUDES "${_acl_guard_saved_includes}")
+set(CMAKE_REQUIRED_FLAGS "${_acl_guard_saved_flags}")

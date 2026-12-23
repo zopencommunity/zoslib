@@ -282,7 +282,8 @@ static int __at_fs_type_depth(int dirfd, const char *path, long *type,
     return 0;
   }
 
-  if (err != EINVAL && err != ENOTSUP && err != EOPNOTSUPP) {
+  if (err != EINVAL && err != ENOTSUP && err != EOPNOTSUPP &&
+      err != EACCES) {
     free(parent);
     errno = err;
     return -1;

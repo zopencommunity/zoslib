@@ -243,6 +243,10 @@ static int __at_fs_type_depth(int dirfd, const char *path, long *type,
     return -1;
   }
 
+  size_t plen = strlen(parent);
+  while (plen > 1 && parent[plen - 1] == '/')
+    parent[--plen] = '\0';
+
   char *slash = strrchr(parent, '/');
   if (slash == NULL) {
     free(parent);
@@ -252,27 +256,49 @@ static int __at_fs_type_depth(int dirfd, const char *path, long *type,
     return 0;
   }
 
-  while (slash > parent && slash[1] == '\0') {
-    *slash = '\0';
-    slash = strrchr(parent, '/');
-  }
-
   if (slash == parent)
     parent[1] = '\0';
   else
     *slash = '\0';
 
+  /* O_PATH refers to the parent without requiring read permission.  Fall
+   * back to a read-only directory open on systems where O_PATH is not
+   * available, then to a pathname-based statfs as a last resort. */
+#ifdef O_PATH
+  int pfd = openat(dirfd, parent, O_PATH | O_DIRECTORY);
+#else
   int pfd = openat(dirfd, parent, O_RDONLY | O_DIRECTORY);
+#endif
   int err = errno;
-  free(parent);
-  if (pfd < 0) {
+  if (pfd >= 0) {
+    int rc = fstatfs(pfd, &sfs);
+    err = errno;
+    close(pfd);
+    free(parent);
+    errno = err;
+    if (rc < 0)
+      return -1;
+    *type = sfs.f_type;
+    return 0;
+  }
+
+  if (err != EINVAL && err != ENOTSUP && err != EOPNOTSUPP) {
+    free(parent);
     errno = err;
     return -1;
   }
 
-  int rc = fstatfs(pfd, &sfs);
+  char *full_parent = __at_path(dirfd, parent);
   err = errno;
-  close(pfd);
+  free(parent);
+  if (full_parent == NULL) {
+    errno = err;
+    return -1;
+  }
+
+  int rc = statfs(full_parent, &sfs);
+  err = errno;
+  free(full_parent);
   errno = err;
   if (rc < 0)
     return -1;
@@ -322,11 +348,19 @@ static int __at_open_common(int path_based, int dirfd, const char *path,
         }
 
         if (S_ISLNK(lst.st_mode)) {
+#ifdef O_NOFOLLOW
+          if (flags & O_NOFOLLOW) {
+            errno = ELOOP;
+            return -1;
+          }
+#endif
+
           char *target = __at_symlink_target(path_based, dirfd, path);
           if (target == NULL)
             return -1;
 
           int opened = 0;
+          int depth = 0;
           for (;;) {
             fd = __at_do_open(path_based, dirfd, target, flags | O_EXCL,
                               mode);
@@ -337,6 +371,25 @@ static int __at_open_common(int path_based, int dirfd, const char *path,
             }
             if (errno != EEXIST)
               break;
+
+            /* The target may itself be a symlink.  Resolve the chain with a
+             * bound instead of retrying the same dangling link forever. */
+            struct stat tst;
+            if (__at_lstat(path_based, dirfd, target, &tst) == 0 &&
+                S_ISLNK(tst.st_mode)) {
+              if (++depth > 40) {
+                errno = ELOOP;
+                break;
+              }
+
+              char *next = __at_symlink_target(path_based, dirfd, target);
+              if (next == NULL)
+                break;
+
+              free(target);
+              target = next;
+              continue;
+            }
 
             fd = __at_do_open(path_based, dirfd, target, flags & ~O_CREAT,
                               mode);

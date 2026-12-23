@@ -26,13 +26,14 @@
 #define ZOS_SYS_ACL_H_
 
 #include "zos-macros.h"
+#include <features.h>
 
-// The system <sys/acl.h> only defines anything when _OPEN_SYS is set.
-#ifndef _OPEN_SYS
-#define _OPEN_SYS 1
-#endif
-
-
+// Match the Language Environment's activation condition for <sys/acl.h>:
+// the ACL API exists only for _OPEN_SYS builds targeting V1R3 or later.
+// Do not force _OPEN_SYS here; a consumer that did not ask for it must not
+// get the zoslib ACL override or any other _OPEN_SYS declarations.
+#if defined(_OPEN_SYS) && defined(__EDC_TARGET) && \
+    (__EDC_TARGET >= __EDC_LE4103)
 
 #if defined(ZOSLIB_OVERRIDE_CLIB) || defined(ZOSLIB_OVERRIDE_CLIB_ACL)
 
@@ -374,5 +375,13 @@ __Z_EXPORT extern void *acl_get_qualifier(acl_entry_t entry_d)
 #ifdef __cplusplus
 }
 #endif
+
+#else // !(_OPEN_SYS && __EDC_TARGET >= __EDC_LE4103)
+
+// Outside the Language Environment ACL activation window, preserve the
+// system header's behavior (which normally defines nothing here).
+#include_next <sys/acl.h>
+
+#endif // _OPEN_SYS && __EDC_TARGET >= __EDC_LE4103
 
 #endif // ZOS_SYS_ACL_H_

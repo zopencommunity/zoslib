@@ -38,7 +38,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,22 +81,11 @@ static int __at_getfdpath(int fd, char *out, size_t outlen) {
 
 // Whether /proc/self/fd is usable.  On V3.1+ the kernel resolves
 // /proc/self/fd/N/... through the open directory, preserving its identity.
-static int __at_proc_state = -1;
-static pthread_once_t __at_proc_once = PTHREAD_ONCE_INIT;
-
-static void __at_proc_init(void) {
-  int fd = open("/proc/self/fd", O_RDONLY);
-  if (fd >= 0) {
-    close(fd);
-    __at_proc_state = 1;
-  } else {
-    __at_proc_state = 0;
-  }
-}
-
+// Use stat() rather than open() so a descriptor-limit failure is not cached
+// as "no /proc support", and so transient failures can be retried.
 static int __at_proc_available(void) {
-  pthread_once(&__at_proc_once, __at_proc_init);
-  return __at_proc_state;
+  struct stat st;
+  return stat("/proc/self/fd", &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 // Build a pathname for PATH relative to the directory open on FD.  Returns
@@ -147,28 +135,178 @@ static char *__at_path(int fd, const char *path) {
  * is fine: native openat() creates the file and returns a valid fd. */
 #define __ZOSLIB_FS_TFS 0x544653L
 
-/* Native openat() plus the same ASCII tagging/auto-conversion behaviour as
- * __open_ascii().  Used on pre-V3.1 releases for non-TFS directories so the
- * dirfd keeps its descriptor-relative identity. */
-static int __openat_native(int dirfd, const char *path, int flags,
-                           mode_t mode) {
+/* Open PATH relative to DIRFD, or as a pathname when PATH_BASED is set. */
+static int __at_do_open(int path_based, int dirfd, const char *path,
+                        int flags, mode_t mode) {
+  if (path_based)
+    return open(path, flags, mode);
+  return openat(dirfd, path, flags, mode);
+}
+
+/* lstat() relative to DIRFD, or as a pathname when PATH_BASED is set. */
+static int __at_lstat(int path_based, int dirfd, const char *path,
+                      struct stat *st) {
+  if (path_based)
+    return lstat(path, st);
+  return fstatat(dirfd, path, st, AT_SYMLINK_NOFOLLOW);
+}
+
+/* Return an allocated pathname for the target of the symlink at PATH.
+ * Relative targets are resolved against PATH's parent directory so the
+ * result has the same meaning when passed back to __at_do_open(). */
+static char *__at_symlink_target(int path_based, int dirfd,
+                                 const char *path) {
+  char target[PATH_MAX];
+  ssize_t n = path_based
+                  ? readlink(path, target, sizeof(target) - 1)
+                  : readlinkat(dirfd, path, target, sizeof(target) - 1);
+
+  if (n < 0)
+    return NULL;
+
+  target[n] = '\0';
+  if (target[0] == '/')
+    return strdup(target);
+
+  const char *slash = strrchr(path, '/');
+  if (slash == NULL)
+    return strdup(target);
+
+  size_t dirlen = (size_t)(slash - path) + 1;
+  size_t targetlen = (size_t)n;
+  char *result = (char *)malloc(dirlen + targetlen + 1);
+  if (result == NULL) {
+    errno = ENOMEM;
+    return NULL;
+  }
+
+  memcpy(result, path, dirlen);
+  memcpy(result + dirlen, target, targetlen + 1);
+  return result;
+}
+
+static int __at_fs_type_depth(int dirfd, const char *path, long *type,
+                              int depth);
+
+/* Determine the filesystem of the resolved target (or of its parent when the
+ * target does not exist yet).  This follows mount crossings and symlinks,
+ * unlike fstatfs(dirfd), which only identifies the starting directory. */
+static int __at_fs_type_depth(int dirfd, const char *path, long *type,
+                              int depth) {
+  struct statfs sfs;
+
+  if (path == NULL || path[0] == '\0') {
+    errno = ENOENT;
+    return -1;
+  }
+
+  char *full = __at_path(dirfd, path);
+  if (full != NULL) {
+    if (statfs(full, &sfs) == 0) {
+      free(full);
+      *type = sfs.f_type;
+      return 0;
+    }
+
+    int err = errno;
+    free(full);
+    if (err != ENOENT && err != ENOTDIR) {
+      errno = err;
+      return -1;
+    }
+  } else if (errno != ENOENT) {
+    return -1;
+  }
+
+  /* A dangling final symlink: resolve it and inspect the target instead. */
+  if (depth > 0) {
+    struct stat lst;
+    if (fstatat(dirfd, path, &lst, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISLNK(lst.st_mode)) {
+      char *target = __at_symlink_target(0, dirfd, path);
+      if (target == NULL)
+        return -1;
+
+      int rc = __at_fs_type_depth(dirfd, target, type, depth - 1);
+      int err = errno;
+      free(target);
+      errno = err;
+      return rc;
+    }
+  }
+
+  /* The target does not exist.  Open its parent directory through DIRFD so
+   * the filesystem is determined after resolving mount crossings. */
+  char *parent = strdup(path);
+  if (parent == NULL) {
+    errno = ENOMEM;
+    return -1;
+  }
+
+  char *slash = strrchr(parent, '/');
+  if (slash == NULL) {
+    free(parent);
+    if (fstatfs(dirfd, &sfs) < 0)
+      return -1;
+    *type = sfs.f_type;
+    return 0;
+  }
+
+  while (slash > parent && slash[1] == '\0') {
+    *slash = '\0';
+    slash = strrchr(parent, '/');
+  }
+
+  if (slash == parent)
+    parent[1] = '\0';
+  else
+    *slash = '\0';
+
+  int pfd = openat(dirfd, parent, O_RDONLY | O_DIRECTORY);
+  int err = errno;
+  free(parent);
+  if (pfd < 0) {
+    errno = err;
+    return -1;
+  }
+
+  int rc = fstatfs(pfd, &sfs);
+  err = errno;
+  close(pfd);
+  errno = err;
+  if (rc < 0)
+    return -1;
+
+  *type = sfs.f_type;
+  return 0;
+}
+
+static int __at_fs_type(int dirfd, const char *path, long *type) {
+  return __at_fs_type_depth(dirfd, path, type, 8);
+}
+
+/* Common open path for either a dirfd-relative or pathname-based operation.
+ * Creation is determined atomically with O_EXCL, including when the final
+ * component is a symlink whose target does not exist yet. */
+static int __at_open_common(int path_based, int dirfd, const char *path,
+                            int flags, mode_t mode) {
   int fd = -1;
   int new_file = 0;
 
   if (flags & O_CREAT) {
     if (flags & O_EXCL) {
       /* Caller requested exclusive create: success means a new file. */
-      fd = openat(dirfd, path, flags, mode);
+      fd = __at_do_open(path_based, dirfd, path, flags, mode);
       if (fd >= 0)
         new_file = 1;
     } else {
-      /* Determine "new file" atomically instead of racing fstatat()
-       * against a concurrent creator.  Try O_EXCL first; if the file
-       * already exists, reopen it without O_CREAT.  A dangling symlink
-       * makes O_EXCL return EEXIST while the non-creating reopen returns
-       * ENOENT forever, so handle symlinks separately. */
+      /* Determine "new file" atomically instead of racing stat() against a
+       * concurrent creator.  Try O_EXCL first; if the file already exists,
+       * reopen it without O_CREAT.  A dangling symlink makes O_EXCL return
+       * EEXIST while the non-creating reopen returns ENOENT forever, so
+       * resolve the symlink target and create/open that atomically. */
       for (;;) {
-        fd = openat(dirfd, path, flags | O_EXCL, mode);
+        fd = __at_do_open(path_based, dirfd, path, flags | O_EXCL, mode);
         if (fd >= 0) {
           new_file = 1;
           break;
@@ -177,24 +315,49 @@ static int __openat_native(int dirfd, const char *path, int flags,
           return -1;
 
         struct stat lst;
-        if (fstatat(dirfd, path, &lst, AT_SYMLINK_NOFOLLOW) < 0) {
+        if (__at_lstat(path_based, dirfd, path, &lst) < 0) {
           if (errno == ENOENT)
             continue;  /* removed by a concurrent unlink; retry */
           return -1;
         }
 
         if (S_ISLNK(lst.st_mode)) {
-          /* Normal O_CREAT follows the symlink (and creates a dangling
-           * target).  Check the target first for tagging purposes. */
-          struct stat target;
-          int target_existed = fstatat(dirfd, path, &target, 0) == 0;
-          fd = openat(dirfd, path, flags, mode);
-          if (fd >= 0)
-            new_file = !target_existed;
+          char *target = __at_symlink_target(path_based, dirfd, path);
+          if (target == NULL)
+            return -1;
+
+          int opened = 0;
+          for (;;) {
+            fd = __at_do_open(path_based, dirfd, target, flags | O_EXCL,
+                              mode);
+            if (fd >= 0) {
+              new_file = 1;
+              opened = 1;
+              break;
+            }
+            if (errno != EEXIST)
+              break;
+
+            fd = __at_do_open(path_based, dirfd, target, flags & ~O_CREAT,
+                              mode);
+            if (fd >= 0) {
+              opened = 1;
+              break;
+            }
+            if (errno != ENOENT)
+              break;
+            /* Target disappeared between EEXIST and reopen; retry. */
+          }
+
+          int err = errno;
+          free(target);
+          errno = err;
+          if (!opened)
+            return -1;
           break;
         }
 
-        fd = openat(dirfd, path, flags & ~O_CREAT, mode);
+        fd = __at_do_open(path_based, dirfd, path, flags & ~O_CREAT, mode);
         if (fd >= 0)
           break;
         if (errno != ENOENT)
@@ -203,7 +366,7 @@ static int __openat_native(int dirfd, const char *path, int flags,
       }
     }
   } else {
-    fd = openat(dirfd, path, flags, mode);
+    fd = __at_do_open(path_based, dirfd, path, flags, mode);
   }
 
   int saved_errno = errno;
@@ -246,6 +409,14 @@ static int __openat_native(int dirfd, const char *path, int flags,
   return fd;
 }
 
+/* Native openat() plus the same ASCII tagging/auto-conversion behaviour as
+ * __open_ascii().  Used on pre-V3.1 releases for non-TFS directories so the
+ * dirfd keeps its descriptor-relative identity. */
+static int __openat_native(int dirfd, const char *path, int flags,
+                           mode_t mode) {
+  return __at_open_common(0, dirfd, path, flags, mode);
+}
+
 __Z_EXPORT int __openat_ascii(int dirfd, const char *path, int flags, ...) {
   mode_t mode = 0;
 
@@ -262,7 +433,7 @@ __Z_EXPORT int __openat_ascii(int dirfd, const char *path, int flags, ...) {
     if (p == NULL)
       return -1;
 
-    int fd = __open_ascii(p, flags, mode);
+    int fd = __at_open_common(1, AT_FDCWD, p, flags, mode);
     int saved_errno = errno;
 
     free(p);
@@ -272,20 +443,22 @@ __Z_EXPORT int __openat_ascii(int dirfd, const char *path, int flags, ...) {
 
   /* Native openat() preserves the dirfd identity and is the happy path on
    * ZFS (and for all reads).  Only TFS O_CREAT needs the LE workaround,
-   * because LE creates the file but reports ENOENT and leaks a descriptor. */
+   * because LE creates the file but reports ENOENT and leaks a descriptor.
+   * Check the resolved target/parent filesystem: DIRFD itself may be on ZFS
+   * while PATH crosses into a TFS mount (for example /tmp). */
   if (flags & O_CREAT) {
-    struct statfs sfs;
-    if (fstatfs(dirfd, &sfs) < 0)
+    long fstype;
+    if (__at_fs_type(dirfd, path, &fstype) < 0)
       return -1;
 
-    if (sfs.f_type == __ZOSLIB_FS_TFS) {
+    if (fstype == __ZOSLIB_FS_TFS) {
       /* V3.1+ uses /proc/self/fd to retain directory identity; pre-V3.1
        * falls back to the w_ioctl pathname snapshot. */
       char *p = __at_path(dirfd, path);
       if (p == NULL)
         return -1;
 
-      int fd = __open_ascii(p, flags, mode);
+      int fd = __at_open_common(1, AT_FDCWD, p, flags, mode);
       int saved_errno = errno;
 
       free(p);

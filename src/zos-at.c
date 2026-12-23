@@ -166,39 +166,77 @@ static char *__at_symlink_target(int path_based, int dirfd,
 
   target[n] = '\0';
 
+  /* Build the pathname the target denotes, relative to the link's parent. */
+  char *candidate;
+  if (target[0] == '/') {
+    candidate = strdup(target);
+  } else {
+    const char *slash = strrchr(path, '/');
+    if (slash == NULL) {
+      candidate = strdup(target);
+    } else {
+      size_t dirlen = (size_t)(slash - path) + 1;
+      size_t targetlen = (size_t)n;
+      candidate = (char *)malloc(dirlen + targetlen + 1);
+      if (candidate != NULL) {
+        memcpy(candidate, path, dirlen);
+        memcpy(candidate + dirlen, target, targetlen + 1);
+      }
+    }
+  }
+
+  if (candidate == NULL)
+    return NULL;
+
   /* z/OS kernel symbolic substitution ($SYSNAME, $VERSION, $SYSSYMA, ...)
-   * is not performed by readlink().  Let realpath() resolve the link through
-   * the kernel first when the raw target asks for substitution. */
+   * is not performed by readlink().  Resolve the link through the kernel
+   * first; if only the final component is missing, resolve its parent and
+   * append the basename so O_CREAT does not look under a literal $ path. */
   if (target[0] == '$' || (target[0] == '/' && target[1] == '$')) {
-    char *full = __at_path(dirfd, path);
+    char *full = __at_path(dirfd, candidate);
     if (full != NULL) {
       char resolved[PATH_MAX];
       if (realpath(full, resolved) != NULL && strchr(resolved, '$') == NULL) {
         free(full);
+        free(candidate);
         return strdup(resolved);
+      }
+
+      char *parent = strdup(full);
+      if (parent != NULL) {
+        char *slash = strrchr(parent, '/');
+        if (slash != NULL && slash[1] != '\0') {
+          const char *base = slash + 1;
+          if (slash == parent)
+            parent[1] = '\0';
+          else
+            *slash = '\0';
+
+          if (realpath(parent, resolved) != NULL &&
+              strchr(resolved, '$') == NULL) {
+            size_t rlen = strlen(resolved);
+            size_t blen = strlen(base);
+            int need_slash = rlen > 0 && resolved[rlen - 1] != '/';
+            char *result = (char *)malloc(rlen + (size_t)need_slash + blen + 1);
+            if (result != NULL) {
+              memcpy(result, resolved, rlen);
+              if (need_slash)
+                result[rlen++] = '/';
+              memcpy(result + rlen, base, blen + 1);
+              free(parent);
+              free(full);
+              free(candidate);
+              return result;
+            }
+          }
+        }
+        free(parent);
       }
       free(full);
     }
   }
 
-  if (target[0] == '/')
-    return strdup(target);
-
-  const char *slash = strrchr(path, '/');
-  if (slash == NULL)
-    return strdup(target);
-
-  size_t dirlen = (size_t)(slash - path) + 1;
-  size_t targetlen = (size_t)n;
-  char *result = (char *)malloc(dirlen + targetlen + 1);
-  if (result == NULL) {
-    errno = ENOMEM;
-    return NULL;
-  }
-
-  memcpy(result, path, dirlen);
-  memcpy(result + dirlen, target, targetlen + 1);
-  return result;
+  return candidate;
 }
 
 /* lstat relative to DIRFD, or as a pathname for AT_FDCWD/absolute paths. */
@@ -289,7 +327,7 @@ static int __at_fs_type_depth(int dirfd, const char *path, long *type,
 #ifdef O_PATH
     int tfd = openat(dirfd, path, O_PATH);
 #else
-    int tfd = openat(dirfd, path, O_RDONLY);
+    int tfd = openat(dirfd, path, O_RDONLY | O_NONBLOCK | O_NOCTTY);
 #endif
     if (tfd >= 0) {
       int rc = fstatfs(tfd, &sfs);

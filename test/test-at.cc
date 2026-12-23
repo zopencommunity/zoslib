@@ -195,7 +195,8 @@ TEST_F(AtTest, SymlinkChainLimitIsEight) {
   if (fd >= 0)
     close(fd);
 
-  const char *chain[] = {"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"};
+  const char *chain[] = {"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8",
+                         nullptr};
   for (const char **name = chain; *name != nullptr; ++name)
     unlink(path(*name).c_str());
   unlink(path("ctarget").c_str());

@@ -148,6 +148,20 @@ TEST_F(AtTest, NoFollowDanglingSymlinkWithMissingParent) {
   close(dirfd);
 }
 
+TEST_F(AtTest, SymbolicSubstitutionTargetIsResolved) {
+  ASSERT_EQ(symlink("$VERSION/", path("link").c_str()), 0);
+
+  int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+  ASSERT_GE(dirfd, 0);
+
+  errno = 0;
+  int fd = __openat_ascii(dirfd, "link",
+                          O_CREAT | O_WRONLY | O_EXCL, 0600);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(errno, EEXIST);
+  close(dirfd);
+}
+
 TEST_F(AtTest, ExclusiveCreateDanglingSymlinkWithMissingParent) {
   ASSERT_EQ(symlink("missing/target", path("link").c_str()), 0);
 
